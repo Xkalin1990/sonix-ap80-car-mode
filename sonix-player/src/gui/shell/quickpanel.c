@@ -16,6 +16,7 @@
 #include "src/gui/library/audiobooks.h"
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/nowplaying/carplayer.h"
 #include "src/gui/settings/ccsettings.h"
 #include "src/gui/shell/powermenu.h"
 #include "src/gui/shell/scrolltext.h"
@@ -142,6 +143,7 @@ static lv_obj_t *rockbox_btn;
 static lv_obj_t *bit_perfect_btn;
 static lv_obj_t *energy_saver_btn;
 static lv_obj_t *auto_off_btn;
+static lv_obj_t *car_mode_btn;
 static lv_obj_t *tube_btn;
 
 // ---------------------------------------------------------------------------
@@ -182,6 +184,7 @@ static const char *const button_key[QP_BTN_COUNT] = {
 	[QP_BTN_ENERGY_SAVER] = "energy_saver",
 	[QP_BTN_TUBE] = "tube",
 	[QP_BTN_AUTO_OFF] = "auto_off",
+	[QP_BTN_CAR_MODE] = "car_mode",
 };
 
 static const char *const button_tag[QP_BTN_COUNT] = {
@@ -207,6 +210,7 @@ static const char *const button_tag[QP_BTN_COUNT] = {
 	[QP_BTN_ENERGY_SAVER] = "power_energy_saver",
 	[QP_BTN_TUBE] = "tube_title",
 	[QP_BTN_AUTO_OFF] = "power_auto_power_off",
+	[QP_BTN_CAR_MODE] = "car_mode",
 };
 
 static uint8_t slots[QP_SLOT_COUNT];  // the grid, QP_BTN_NONE where it is empty
@@ -217,6 +221,7 @@ static bool order_loaded;
 // Set while a long press opens a page, so the click that ends the same press
 // does not also toggle the effect.
 static bool long_press_consumed;
+static bool car_long_consumed;
 static bool panel_open;
 static int panel_h;
 
@@ -1182,7 +1187,7 @@ static void order_load(void) {
 	// nobody has decided about is better offered than hidden -- except the two
 	// below, and the grid is already full without them.
 	for (int i = 0; i < QP_BTN_COUNT; i++) {
-		if (placed[i]) {
+		if (placed[i] || i == QP_BTN_CAR_MODE) {
 			continue;
 		}
 		// Crossfade, which the migration below is taking out on purpose, and the
@@ -1238,6 +1243,23 @@ static void order_load(void) {
 		if (line[i] < QP_BTN_COUNT) {
 			hidden[hidden_n++] = line[i];
 		}
+	}
+
+	// Car mode is a first-class shortcut. On migration only, use a free
+	// visible slot, or make room at the last visible slot: never lose the
+	// previous button, which shifts into the expanded grid/hidden list.
+	if (!placed[QP_BTN_CAR_MODE]) {
+		int at = QP_SLOT_VISIBLE - 1;
+		for (int i = 0; i < QP_SLOT_VISIBLE; i++) {
+			if (slots[i] == QP_BTN_NONE) { at = i; break; }
+		}
+		uint8_t carry = QP_BTN_CAR_MODE;
+		for (int i = at; i < QP_SLOT_COUNT && carry != QP_BTN_NONE; i++) {
+			uint8_t old = slots[i];
+			slots[i] = carry;
+			carry = old;
+		}
+		if (carry != QP_BTN_NONE) hidden[hidden_n++] = carry;
 	}
 
 	// Sound character is not offered in this build (tubesim.h): its button
@@ -1337,6 +1359,8 @@ static lv_obj_t *button_widget(quickpanel_button_t which) {
 		return energy_saver_btn;
 	case QP_BTN_AUTO_OFF:
 		return auto_off_btn;
+	case QP_BTN_CAR_MODE:
+		return car_mode_btn;
 	case QP_BTN_TUBE:
 		return tube_btn;
 	default:
@@ -1562,6 +1586,8 @@ const lv_image_dsc_t *quickpanel_button_icon(quickpanel_button_t button) {
 		return &icon_energy_saver_quick;
 	case QP_BTN_AUTO_OFF:
 		return &icon_auto_off_quick;
+	case QP_BTN_CAR_MODE:
+		return &carplayer_quick_icon;
 	case QP_BTN_TUBE:
 		return &icon_tube_sound_quick;
 	default:
@@ -1662,6 +1688,7 @@ static void refresh_audio_buttons(void) {
 	circle_button_set_on(bit_perfect_btn, audio_get_bit_perfect());
 	circle_button_set_on(energy_saver_btn, power_energy_saver());
 	circle_button_set_on(auto_off_btn, power_auto_off_enabled());
+	circle_button_set_on(car_mode_btn, carplayer_is_active());
 	circle_button_set_on(tube_btn, tubesim_get_mode() != TUBESIM_OFF);
 
 	// Bit-perfect holds the effects off (musicsettings.c): their buttons are
@@ -1894,6 +1921,31 @@ static void auto_off_clicked_cb(lv_event_t *e) {
 	config_save();
 	powersettings_apply();
 	toggled();
+}
+
+// Close the dropdown before switching screens. A long press opens the
+// car page without disabling it; its stay-on setting is directly on the page.
+static void car_mode_pressed_cb(lv_event_t *e) {
+	(void)e;
+	car_long_consumed = false;
+}
+
+static void car_mode_clicked_cb(lv_event_t *e) {
+	(void)e;
+	if (car_long_consumed) {
+		car_long_consumed = false;
+		return;
+	}
+	bool enable = !carplayer_is_active();
+	quickpanel_close();
+	carplayer_set_active(enable);
+}
+
+static void car_mode_long_cb(lv_event_t *e) {
+	(void)e;
+	car_long_consumed = true;
+	quickpanel_close();
+	carplayer_set_active(true);
 }
 
 // The Rockbox DSP master switch: everything on that page on or off at once,
@@ -2633,6 +2685,9 @@ static void pod_refresh_controls(void) {
 		case QP_BTN_AUTO_OFF:
 			on = power_auto_off_enabled();
 			break;
+		case QP_BTN_CAR_MODE:
+			on = carplayer_is_active();
+			break;
 		case QP_BTN_TUBE:
 			on = tubesim_get_mode() != TUBESIM_OFF;
 			disabled = pure;
@@ -2989,6 +3044,9 @@ static void pod_create_all_buttons(lv_obj_t *home, int size) {
 	lv_obj_add_event_cb(pod_btns[QP_BTN_ENERGY_SAVER], open_page_cb, LV_EVENT_LONG_PRESSED, powersettings_screen);
 	lv_obj_add_event_cb(pod_btns[QP_BTN_AUTO_OFF], auto_off_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(pod_btns[QP_BTN_AUTO_OFF], open_page_cb, LV_EVENT_LONG_PRESSED, powersettings_screen);
+	lv_obj_add_event_cb(pod_btns[QP_BTN_CAR_MODE], car_mode_pressed_cb, LV_EVENT_PRESSED, NULL);
+	lv_obj_add_event_cb(pod_btns[QP_BTN_CAR_MODE], car_mode_clicked_cb, LV_EVENT_CLICKED, NULL);
+	lv_obj_add_event_cb(pod_btns[QP_BTN_CAR_MODE], car_mode_long_cb, LV_EVENT_LONG_PRESSED, NULL);
 
 	if (TUBESIM_AVAILABLE) {
 		lv_obj_add_event_cb(pod_btns[QP_BTN_TUBE], tube_clicked_cb, LV_EVENT_CLICKED, NULL);
@@ -3574,6 +3632,10 @@ void quickpanel_init(gui_config_t *cfg) {
 	auto_off_btn = make_circle_button(row, &icon_auto_off_quick);
 	lv_obj_add_event_cb(auto_off_btn, auto_off_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(auto_off_btn, open_page_cb, LV_EVENT_LONG_PRESSED, powersettings_screen);
+	car_mode_btn = make_circle_button(row, &carplayer_quick_icon);
+	lv_obj_add_event_cb(car_mode_btn, car_mode_pressed_cb, LV_EVENT_PRESSED, NULL);
+	lv_obj_add_event_cb(car_mode_btn, car_mode_clicked_cb, LV_EVENT_CLICKED, NULL);
+	lv_obj_add_event_cb(car_mode_btn, car_mode_long_cb, LV_EVENT_LONG_PRESSED, NULL);
 
 	// Sound character: tap on/off, hold for its page. Not created at all while
 	// the effect is not offered (tubesim.h): order_load() keeps its button out
@@ -3837,3 +3899,27 @@ void quickpanel_init(gui_config_t *cfg) {
 	theme_register_refresh(look_refresh);
 	look_refresh();
 }
+
+#ifdef HOST_BUILD
+#include <assert.h>
+void quickpanel_test_car_toggle(void) {
+	assert(car_mode_btn && pod_btns[QP_BTN_CAR_MODE]);
+	bool found = false;
+	for (int i = 0; i < QP_SLOT_VISIBLE; i++) found |= slots[i] == QP_BTN_CAR_MODE;
+	assert(found);
+	bool initial = carplayer_is_active();
+	lv_obj_send_event(car_mode_btn, LV_EVENT_CLICKED, NULL);
+	assert(carplayer_is_active() != initial);
+	lv_obj_send_event(pod_btns[QP_BTN_CAR_MODE], LV_EVENT_CLICKED, NULL);
+	assert(carplayer_is_active() == initial);
+	// A long press can close a panel before its release is observed.
+	// The next physical press must still toggle rather than be swallowed.
+	lv_obj_send_event(car_mode_btn, LV_EVENT_PRESSED, NULL);
+	lv_obj_send_event(car_mode_btn, LV_EVENT_LONG_PRESSED, NULL);
+	assert(carplayer_is_active());
+	lv_obj_send_event(pod_btns[QP_BTN_CAR_MODE], LV_EVENT_PRESSED, NULL);
+	lv_obj_send_event(pod_btns[QP_BTN_CAR_MODE], LV_EVENT_CLICKED, NULL);
+	assert(!carplayer_is_active());
+	fprintf(stderr, "CARTEST: first-row migration + normal and glass quickpanel toggles OK\n");
+}
+#endif

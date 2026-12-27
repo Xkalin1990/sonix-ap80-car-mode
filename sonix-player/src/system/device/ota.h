@@ -37,6 +37,7 @@ typedef enum {
 	OTA_DOWNLOAD_FAILED, // the connection failed or ended early, or the card refused a write
 	OTA_CORRUPT,		 // the file arrived whole but its size or SHA-256 does not match the release
 	OTA_CANCELLED,
+	OTA_LOCAL_ONLY, // separate SD-card build, manual updates only
 } ota_result_t;
 
 // The longest description kept, in bytes. GitHub allows 125,000 characters;

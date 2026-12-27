@@ -1,4 +1,5 @@
 #include "player.h"
+#include "carplayer.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -4221,6 +4222,7 @@ static void prefetch_next_cover(void) {
 // half of refresh_cover() that runs once it is known that the picture really is
 // changing.
 static void reload_cover(const char *filepath) {
+	carplayer_release_cover();
 	if (cover_release_cb) {
 		cover_release_cb();
 	}
@@ -6556,6 +6558,8 @@ void player_set_statusbar_always(bool on) {
 }
 
 void player_sheet_open(bool animate) {
+	// Car mode is already its own Now Playing page.
+	if (carplayer_is_active()) return;
 	// Nothing to show while another mode owns the sound: the sheet is about a
 	// track this player is playing, and in Bluetooth receiver mode the track is
 	// on somebody else's machine. Refusing to open is the honest answer -- an
