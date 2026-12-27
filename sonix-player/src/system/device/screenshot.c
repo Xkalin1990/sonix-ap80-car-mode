@@ -97,6 +97,10 @@ static void *write_thread(void *arg) {
 	job_t *job = arg;
 
 	const char *root = storage_sd_root();
+#ifdef HOST_BUILD
+	const char *test_root = getenv("SONIX_SD_ROOT");
+	if (test_root && *test_root) root = test_root;
+#endif
 	if (!root || !*root) {
 		printf("screenshot: no card to write to\n");
 		gui_notify_popup("screenshot_failed_no_card");

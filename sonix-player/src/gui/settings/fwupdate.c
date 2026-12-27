@@ -663,6 +663,9 @@ static void check_finished(ota_result_t r) {
 				 ota_installed_version()[0] ? ota_installed_version() : "?");
 		show_notice(text);
 		break;
+	case OTA_LOCAL_ONLY:
+		show_notice(tr("car_manual_update"));
+		break;
 	case OTA_NO_NETWORK:
 		show_notice(tr("system_update_no_wifi"));
 		break;

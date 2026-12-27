@@ -63,6 +63,7 @@
 #include "src/gui/audio/msebsettings.h"
 #include "src/gui/settings/musicsettings.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/nowplaying/carplayer.h"
 #include "src/gui/library/playlistpage.h"
 #include "src/gui/settings/powersettings.h"
 #include "src/gui/shell/powermenu.h"
@@ -743,6 +744,7 @@ void gui_init(gui_config_t *cfg) {
 	streaming_init(cfg); labels_settle();
 
 	player_init(cfg); labels_settle();
+	carplayer_init(cfg); labels_settle();
 
 	browser_init(cfg); labels_settle();
 

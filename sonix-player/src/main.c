@@ -2167,6 +2167,10 @@ static void read_only_note_cb(lv_timer_t *t) {
 
 #ifdef HOST_BUILD
 #include "src/gui/flappybird/flappybird.h"
+#include "src/gui/gearboy/gearboyplay.h"
+#include "src/gui/nowplaying/carplayer.h"
+#include "src/gui/nowplaying/player.h"
+#include "src/system/playback/device_state.h"
 #include "src/gui/shell/switcher.h"
 static void test_switch_cb(lv_timer_t *t) {
 	(void)t;
@@ -2219,6 +2223,27 @@ static void test_screen_cb(lv_timer_t *t) {
 			device_state_play_file(getenv("SONIX_TEST_PLAY"));
 		}
 		discoverpage_open(strcmp(which, "discover_like") == 0);
+		return;
+	}
+	if (which && strcmp(which, "car_smoke") == 0) {
+		extern void quickpanel_test_car_toggle(void);
+		quickpanel_test_car_toggle();
+		player_sheet_open(false);
+		carplayer_set_active(true);
+		carplayer_test_stay();
+		carplayer_set_active(false);
+		if (!player_sheet_is_open() || power_test_car_hold()) abort();
+		player_sheet_close(false);
+		fprintf(stderr, "CARTEST: origin player restored; screen hold released OK\n");
+		return;
+	}
+	if (which && strcmp(which, "car") == 0) {
+		if (getenv("SONIX_TEST_PLAY")) {
+			const char *at = getenv("SONIX_TEST_PAUSED_AT");
+			if (at) player_restore_track(getenv("SONIX_TEST_PLAY"), atof(at));
+			else player_play_file(getenv("SONIX_TEST_PLAY"));
+		}
+		carplayer_set_active(true);
 		return;
 	}
 	if (which && strcmp(which, "ytm") == 0) {

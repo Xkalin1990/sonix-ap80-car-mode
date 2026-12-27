@@ -1,0 +1,92 @@
+name: AP80 Car Mode build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [car-mode]
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install simulator dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git pkg-config libsdl2-dev libfreetype-dev libopusfile-dev libwavpack-dev libasound2-dev
+      - name: Build and test
+        working-directory: sonix-player
+        run: |
+          make -j2 host
+          make test
+          bash tests/run.sh
+          bash tests/car_mode_smoke.sh
+      - name: Check resource keys
+        run: python3 scripts/check_languages.py
+
+  device-package:
+    needs: simulator
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross-build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git pkg-config curl wget xz-utils unzip \
+            libtool-bin texinfo libgmp-dev libmpfr-dev libmpc-dev gtk-doc-tools gettext \
+            autopoint libglib2.0-dev-bin gawk bison flex automake autoconf python3
+      - name: Build MIPS target
+        working-directory: sonix-player
+        run: |
+          make -j2 target
+          test -x rockbox-toolchain/bin/mipsel-rockbox-linux-gnu-readelf
+          make check-abi
+          readelf -h sonix_player | grep -E 'Machine:.*MIPS'
+      - name: Package AP80 SD-card update only
+        run: |
+          ./ap80/make_sdcard.sh
+          mv ap80/sonix-ap80-sdcard.zip ap80/sonix-ap80-car-mode-sdcard.zip
+          cd ap80
+          unzip -t sonix-ap80-car-mode-sdcard.zip
+          sha256sum sonix-ap80-car-mode-sdcard.zip > sonix-ap80-car-mode-sdcard.zip.sha256
+      - name: Upload tested build artifact (not a firmware flash)
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonix-ap80-car-mode-sdcard
+          path: |
+            ap80/sonix-ap80-car-mode-sdcard.zip
+            ap80/sonix-ap80-car-mode-sdcard.zip.sha256
+          if-no-files-found: error
+
+  release:
+    needs: device-package
+    if: github.repository == 'Xkalin1990/sonix-ap80-car-mode' && github.ref == 'refs/heads/car-mode'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sonix-ap80-car-mode-sdcard
+          path: release
+      - name: Verify package checksum and publish experimental pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        working-directory: release
+        run: |
+          sha256sum -c sonix-ap80-car-mode-sdcard.zip.sha256
+          tag=ap80-car-v2.1.2-car.1
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace assets."
+            exit 1
+          fi
+          gh release create "$tag" \
+            sonix-ap80-car-mode-sdcard.zip sonix-ap80-car-mode-sdcard.zip.sha256 \
+            --target "$GITHUB_SHA" --prerelease --title "AP80 Pro Max Car Mode 2.1.2-car.1" \
+            --notes "Experimental SD-card build. Host simulator, unit tests, MIPS build and glibc ABI checks passed. Not tested on physical hardware. Requires an already working Sonix AP80 Pro Max boot menu. Back up the sonix folder first. No UPT or bootloader flashing is required. Upstream automatic SD-card updates are disabled to preserve Car Mode."

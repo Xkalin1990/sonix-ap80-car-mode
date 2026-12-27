@@ -11,6 +11,9 @@
 // swipe up to put it away.
 void quickpanel_init(gui_config_t *cfg);
 void quickpanel_open(void);
+#ifdef HOST_BUILD
+void quickpanel_test_car_toggle(void);
+#endif
 
 // True while something else owns the device (USB DAC mode, Wi-Fi transfer) and
 // the control centre must stay shut.
@@ -77,6 +80,7 @@ typedef enum {
 	QP_BTN_TUBE,
 	// Automatic power-off: tap on/off, hold for the Power settings.
 	QP_BTN_AUTO_OFF,
+	QP_BTN_CAR_MODE,
 	QP_BTN_COUNT,
 	QP_BTN_NONE = QP_BTN_COUNT, // an empty place in the grid
 } quickpanel_button_t;

@@ -382,18 +382,17 @@ bool ota_check_start(void) {
 	release_valid = false;
 
 	package_mode = sonixpkg_active();
+	// A separate development build must never fetch an upstream release that
+	// would silently replace car mode. No token or credentials stored on SD.
 	if (package_mode) {
-		const char *r = config_get("update", "repo", "");
-		snprintf(repo, sizeof(repo), "%s", r && r[0] ? r : SONIXPKG_REPO);
-		snprintf(stem, sizeof(stem), "sonix");
-		snprintf(asset_name, sizeof(asset_name), "%s", SONIXPKG_ASSET);
-	} else {
-		const char *r = sysinfo_ota_repo();
-		snprintf(repo, sizeof(repo), "%s", r[0] ? r : DEFAULT_REPO);
-		const char *s = firmware_update_stem();
-		snprintf(stem, sizeof(stem), "%s", s ? s : "");
-		snprintf(asset_name, sizeof(asset_name), "%s.upt", stem);
+		finish(OTA_LOCAL_ONLY);
+		return true;
 	}
+	const char *r = sysinfo_ota_repo();
+	snprintf(repo, sizeof(repo), "%s", r[0] ? r : DEFAULT_REPO);
+	const char *s = firmware_update_stem();
+	snprintf(stem, sizeof(stem), "%s", s ? s : "");
+	snprintf(asset_name, sizeof(asset_name), "%s.upt", stem);
 
 	pthread_t thread;
 	if (pthread_create(&thread, NULL, check_thread, NULL) != 0) {

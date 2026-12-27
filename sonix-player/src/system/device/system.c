@@ -3485,20 +3485,32 @@ void system_start_services(system_config_t *cfg, system_notification_cb_t notifi
 	g_storage_cfg = cfg->storage_cfg;
 	g_runtime = &runtime;
 
-	check_and_mount_existing_sd(cfg->storage_cfg, &runtime); // mount sd on startup, if it's present
+#ifdef HOST_BUILD
+	// An explicit simulator card is a directory, not a physical mount.
+	// Never inspect or manage the host's real block devices in this case.
+	const char *sim_root = getenv("SONIX_SD_ROOT");
+	if (sim_root && sim_root[0]) {
+		snprintf(sd_root, sizeof(sd_root), "%s", sim_root);
+		sd_writable = mount_is_writable(sd_root);
+	} else
+#endif
+	{
+		check_and_mount_existing_sd(cfg->storage_cfg, &runtime); // mount sd on startup, if it's present
 
-	pthread_t supervisor;
-	if (pthread_create(&supervisor, NULL, card_supervisor_thread, NULL) == 0) {
-		pthread_detach(supervisor);
-		printf("storage: card supervisor watching %s\n", sd_root);
-	}
+		pthread_t supervisor;
+		if (pthread_create(&supervisor, NULL, card_supervisor_thread, NULL) == 0) {
+			pthread_detach(supervisor);
+			printf("storage: card supervisor watching %s\n", sd_root);
+		}
 
-	pthread_t sd_thread;
-	if (pthread_create(&sd_thread, NULL, sd_hotplug_thread, &runtime) != 0) {
-		fprintf(stderr, "Failed to start SD hotplug thread :(\n");
-	} else {
-		printf("Started SD hotplug thread :)\n");
-		pthread_detach(sd_thread);
+		pthread_t sd_thread;
+		if (pthread_create(&sd_thread, NULL, sd_hotplug_thread, &runtime) != 0) {
+			fprintf(stderr, "Failed to start SD hotplug thread :(\n");
+		} else {
+			printf("Started SD hotplug thread :)\n");
+			pthread_detach(sd_thread);
+		}
+
 	}
 
 	log_input_devices();
