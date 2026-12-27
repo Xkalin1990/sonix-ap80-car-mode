@@ -12,6 +12,7 @@
 #include "src/gui/shell/main_menu.h"
 #include "src/gui/shell/quickpanel.h"
 #include "src/gui/shell/switcher.h"
+#include "src/gui/shell/topbar.h"
 #include "src/system/bluetooth/bluetooth.h"
 #include "src/system/core/config.h"
 #include "src/system/core/lang.h"
@@ -29,6 +30,7 @@ static lv_obj_t *progress, *elapsed_label, *duration_label;
 static lv_obj_t *prev_btn, *prev_img, *play_btn, *play_img, *next_btn, *next_img;
 static lv_obj_t *stay_switch, *bt_label;
 static const lv_image_dsc_t *cover_shown;
+static char last_title[512], last_artist[256], last_bt[96];
 static const unsigned bg = 0x101215, card = 0x24282e, soft = 0xb6bdc7,
 					  ink = 0xf4f6f8, accent = 0xadd6ff;
 
@@ -132,6 +134,14 @@ bool carplayer_is_active(void) {
 	return screen && lv_screen_active() == screen;
 }
 
+bool carplayer_is_screen(const lv_obj_t *scr) {
+	return screen && scr == screen;
+}
+
+void carplayer_notify_update(void) {
+	if (carplayer_is_active() && tick) lv_timer_ready(tick);
+}
+
 static void refresh(void) {
 	if (!carplayer_is_active()) return;
 	device_state_t st;
@@ -145,15 +155,29 @@ static void refresh(void) {
 		title = st.metadata.title[0] ? st.metadata.title : (slash ? slash + 1 : st.current_file);
 		artist = metadata_shown_artist(&st.metadata);
 	}
-	text_if_changed(title_label, title);
-	text_if_changed(artist_label, artist ? artist : "");
-	// Both metadata lines form one block. Reserve the second title line
-	// only when the track needs it, rather than leaving a blank line.
-	lv_point_t title_size;
-	lv_text_get_size(&title_size, title, &font_ui_24_bold, 0, 0,
-		lv_obj_get_width(title_label), LV_TEXT_FLAG_NONE);
-	lv_obj_set_y(artist_label, lv_obj_get_y(title_label) +
-		(title_size.y > 32 ? 64 : 36));
+	if (!artist) artist = "";
+	// LV_LABEL_LONG_DOT rewrites the label text buffer in place, so compare
+	// against our cached raw strings rather than lv_label_get_text() to avoid
+	// re-setting ellipsized labels on every 500 ms tick.
+	char title_buf[sizeof(last_title)];
+	snprintf(title_buf, sizeof(title_buf), "%s", title);
+	if (strcmp(last_title, title_buf) != 0) {
+		memcpy(last_title, title_buf, sizeof(last_title));
+		lv_label_set_text(title_label, title);
+		// Both metadata lines form one block. Reserve the second title line
+		// only when the track needs it, rather than leaving a blank line.
+		lv_point_t title_size;
+		lv_text_get_size(&title_size, title, &font_ui_24_bold, 0, 0,
+			lv_obj_get_width(title_label), LV_TEXT_FLAG_NONE);
+		lv_obj_set_y(artist_label, lv_obj_get_y(title_label) +
+			(title_size.y > 32 ? 66 : 36));
+	}
+	char artist_buf[sizeof(last_artist)];
+	snprintf(artist_buf, sizeof(artist_buf), "%s", artist);
+	if (strcmp(last_artist, artist_buf) != 0) {
+		memcpy(last_artist, artist_buf, sizeof(last_artist));
+		lv_label_set_text(artist_label, artist);
+	}
 	const lv_image_dsc_t *cover = player_cover_image();
 	if (cover != cover_shown) {
 		carplayer_release_cover();
@@ -182,15 +206,31 @@ static void refresh(void) {
 	set_glyph(prev_img, p); set_glyph(next_img, n);
 	set_glyph(play_img, st.status == AUDIO_STATUS_PLAYING ?
 			  (st.live ? &icon_stop : &icon_pause_large) : &icon_play_large);
+	bool has_source = st.live || st.current_file[0] != '\0';
 	bool connecting = st.live && radio_is_connecting();
 	bool allow_steps = !st.live || radio_can_step();
-	lv_obj_set_state(prev_btn, LV_STATE_DISABLED, connecting || !allow_steps);
-	lv_obj_set_state(next_btn, LV_STATE_DISABLED, connecting || !allow_steps);
-	lv_obj_set_state(play_btn, LV_STATE_DISABLED, connecting);
+	lv_obj_set_state(prev_btn, LV_STATE_DISABLED, !has_source || connecting || !allow_steps);
+	lv_obj_set_state(next_btn, LV_STATE_DISABLED, !has_source || connecting || !allow_steps);
+	lv_obj_set_state(play_btn, LV_STATE_DISABLED, !has_source || connecting);
 
 	bt_state_t bt = bluetooth_get_state();
-	text_if_changed(bt_label, tr(bt == BT_STATE_CONNECTED ? "car_bt_connected" :
-			  bt == BT_STATE_ON ? "car_bt_ready" : "car_bt_off"));
+	char bt_buf[96];
+	if (bt == BT_STATE_CONNECTED) {
+		bt_device_t dev;
+		if (bluetooth_connected_device(&dev) && dev.name[0]) {
+			snprintf(bt_buf, sizeof(bt_buf), "%s", dev.name);
+		} else {
+			snprintf(bt_buf, sizeof(bt_buf), "%s", tr("car_bt_connected"));
+		}
+	} else if (bt == BT_STATE_ON || bluetooth_busy()) {
+		snprintf(bt_buf, sizeof(bt_buf), "%s", tr("car_bt_ready"));
+	} else {
+		snprintf(bt_buf, sizeof(bt_buf), "%s", tr("car_bt_off"));
+	}
+	if (strcmp(last_bt, bt_buf) != 0) {
+		snprintf(last_bt, sizeof(last_bt), "%s", bt_buf);
+		lv_label_set_text(bt_label, bt_buf);
+	}
 }
 
 static void poll_cb(lv_timer_t *timer) { (void)timer; refresh(); }
@@ -205,13 +245,10 @@ static void stay_changed(lv_event_t *e) {
 	config_save();
 	power_hold_screen_for_car(carplayer_is_active() && stay_on);
 }
-static void stay_row_cb(lv_event_t *e) {
-	if (lv_event_get_target_obj(e) != lv_event_get_current_target_obj(e)) return;
-	lv_obj_set_state(stay_switch, LV_STATE_CHECKED, !stay_on);
-	lv_obj_send_event(stay_switch, LV_EVENT_VALUE_CHANGED, NULL);
-}
 static void loaded(lv_event_t *e) {
 	(void)e;
+	last_title[0] = last_artist[0] = last_bt[0] = '\0';
+	topbar_tint_on_screen(screen, true, lv_color_hex(bg), lv_color_hex(ink));
 	power_hold_screen_for_car(stay_on);
 	lv_timer_resume(tick);
 	refresh();
@@ -221,6 +258,7 @@ static void unloaded(lv_event_t *e) {
 	lv_timer_pause(tick);
 	carplayer_release_cover();
 	power_hold_screen_for_car(false);
+	topbar_tint_on_screen(screen, false, lv_color_hex(bg), lv_color_hex(ink));
 }
 
 void carplayer_set_active(bool active) {
@@ -255,21 +293,22 @@ void carplayer_init(gui_config_t *cfg) {
 	int w = (int)cfg->screen_width, h = (int)cfg->screen_height;
 	int top = cfg->top_bar_height + 12, m = 16, cw = w - m * 2;
 	int body_h = h - top - 16;
-	// At 360x640: 104 px artwork, 200 px tall transport targets. The
-	// proportions hold for the other Sonix panels and keep everything on
-	// one page, without a scrolling area or tiny secondary controls.
+	// At 360x640: 104 px artwork, 188 px tall transport targets with a 20 px
+	// buffer above the Stay on row to avoid accidental toggles. The proportions
+	// hold for the other Sonix panels and keep everything on one page.
 	int art = cw < 300 ? 88 : 104;
 	int info_y = top + 52, time_y = info_y + art + 20;
 	int transport_y = time_y + 57;
-	int transport_h = body_h - (transport_y - top) - 112;
-	if (transport_h > 200) transport_h = 200;
+	int transport_h = body_h - (transport_y - top) - 120;
+	if (transport_h > 188) transport_h = 188;
 	if (transport_h < 70) transport_h = 70;
-	int stay_y = transport_y + transport_h + 12;
+	int stay_y = transport_y + transport_h + 20;
 
-	label(screen, m, top + 4, cw - 90, 38, &font_ui_24_bold, ink, tr("car_mode"));
-	lv_obj_t *exit = button(screen, w - m - 78, top, 78, 42, false, exit_cb);
-	lv_obj_t *exit_text = label(exit, 0, 9, 78, 28, &font_ui_18, ink, tr("car_exit"));
+	label(screen, m, top + 4, cw - 108, 38, &font_ui_24_bold, ink, tr("car_mode"));
+	lv_obj_t *exit = button(screen, w - m - 96, top, 96, 44, false, exit_cb);
+	lv_obj_t *exit_text = label(exit, 4, 0, 88, 28, &font_ui_18, ink, tr("car_exit"));
 	lv_obj_set_style_text_align(exit_text, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_center(exit_text);
 
 	lv_obj_t *sleeve = plain(screen, m, info_y, art, art, card, 12);
 	lv_obj_set_style_clip_corner(sleeve, true, 0);
@@ -279,9 +318,9 @@ void carplayer_init(gui_config_t *cfg) {
 	lv_image_set_inner_align(cover_img, LV_IMAGE_ALIGN_CONTAIN);
 	lv_obj_center(cover_img);
 	lv_obj_set_hidden(cover_img, true);
-	title_label = label(screen, m + art + 14, info_y + 2, cw - art - 14, 60,
+	title_label = label(screen, m + art + 14, info_y + 2, cw - art - 14, 66,
 						&font_ui_24_bold, ink, tr("quickpanel_no_track"));
-	artist_label = label(screen, m + art + 14, info_y + 66, cw - art - 14, 36,
+	artist_label = label(screen, m + art + 14, info_y + 68, cw - art - 14, 34,
 						 &font_ui_18, soft, "");
 
 	progress = lv_bar_create(screen);
@@ -308,14 +347,14 @@ void carplayer_init(gui_config_t *cfg) {
 	next_img = glyph(next_btn, &icon_skip_forward_large, ink);
 
 	lv_obj_t *stay = plain(screen, m, stay_y, cw, 65, card, 14);
-	lv_obj_set_clickable(stay, true);
-	lv_obj_add_event_cb(stay, stay_row_cb, LV_EVENT_CLICKED, NULL);
 	label(stay, 13, 19, cw - 92, 32, &font_ui_20, ink, tr("car_stay_on"));
 	stay_switch = lv_switch_create(stay);
 	lv_obj_set_size(stay_switch, 56, 34);
 	lv_obj_set_pos(stay_switch, cw - 69, 15);
+	lv_obj_set_ext_click_area(stay_switch, 12);
 	lv_obj_set_style_bg_color(stay_switch, lv_color_hex(0x50565e), LV_PART_MAIN);
 	lv_obj_set_style_bg_color(stay_switch, lv_color_hex(accent), LV_PART_INDICATOR | LV_STATE_CHECKED);
+	lv_obj_set_style_bg_color(stay_switch, lv_color_hex(bg), LV_PART_KNOB | LV_STATE_CHECKED);
 	lv_obj_set_state(stay_switch, LV_STATE_CHECKED, stay_on);
 	lv_obj_add_event_cb(stay_switch, stay_changed, LV_EVENT_VALUE_CHANGED, NULL);
 	bt_label = label(screen, m, stay_y + 76, cw, 30, &font_ui_18, soft, tr("car_bt_off"));
@@ -323,9 +362,9 @@ void carplayer_init(gui_config_t *cfg) {
 
 	tick = lv_timer_create(poll_cb, 500, NULL);
 	lv_timer_pause(tick);
+	power_pause_in_standby(tick);
 	lv_obj_add_event_cb(screen, loaded, LV_EVENT_SCREEN_LOADED, NULL);
 	lv_obj_add_event_cb(screen, unloaded, LV_EVENT_SCREEN_UNLOAD_START, NULL);
-	back_btn_hide_on_screen(screen, true);
 	switcher_set_back_guard(screen, back_guard);
 }
 

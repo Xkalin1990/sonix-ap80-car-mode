@@ -1130,6 +1130,7 @@ static void apply_playback_status(audio_status_t status) {
 	lv_image_set_src(play_btn_icon, pl_glyph(live_mode ? (playing ? &icon_stop : &icon_play) : (playing ? &icon_pause : &icon_play)));
 	lv_obj_set_style_image_recolor(play_btn_icon, chrome_accent(), 0);
 	lv_obj_set_style_image_recolor_opa(play_btn_icon, LV_OPA_COVER, 0);
+	carplayer_notify_update();
 
 	// Only a real pause: a track change passes through STOPPED, and a stream
 	// has no pause at all.
@@ -4453,6 +4454,7 @@ static void apply_cover_result(void) {
 		} else {
 			lv_obj_set_style_image_opa(cover_img, LV_OPA_COVER, 0);
 		}
+		carplayer_notify_update();
 
 		if (new_backdrop.pixels) {
 			current_backdrop = new_backdrop;
@@ -4623,6 +4625,7 @@ static void refresh_now_playing(void) {
 	browser_notify_now_playing();
 	trackmenu_notify_now_playing();
 	carousel_refresh_sides();
+	carplayer_notify_update();
 
 	// Wind the progress display back to the start straight away, so the bar
 	// never sits at the previous track's position while the new one loads.

@@ -3,7 +3,11 @@ name: AP80 Car Mode build
 on:
   workflow_dispatch:
   push:
-    branches: [car-mode]
+    branches: [main, car-mode]
+
+concurrency:
+  group: car-mode-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -32,8 +36,16 @@ jobs:
     needs: simulator
     runs-on: ubuntu-22.04
     timeout-minutes: 330
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Read package version
+        id: meta
+        run: |
+          ver=$(sed -n 's/^#define SONIXPKG_VERSION "\([^"]*\)"/\1/p' sonix-player/src/system/device/sonixpkg.h)
+          test -n "$ver"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
       - name: Install cross-build dependencies
         run: |
           sudo apt-get update
@@ -65,7 +77,7 @@ jobs:
 
   release:
     needs: device-package
-    if: github.repository == 'Xkalin1990/sonix-ap80-car-mode' && github.ref == 'refs/heads/car-mode'
+    if: github.repository == 'Xkalin1990/sonix-ap80-car-mode' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -78,15 +90,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          CAR_VERSION: ${{ needs.device-package.outputs.version }}
         working-directory: release
         run: |
           sha256sum -c sonix-ap80-car-mode-sdcard.zip.sha256
-          tag=ap80-car-v2.1.2-car.1
+          tag="ap80-car-v${CAR_VERSION}"
+          title="AP80 Pro Max Car Mode ${CAR_VERSION}"
+          notes="Experimental SD-card build (${CAR_VERSION}). Host simulator, unit tests, MIPS build and glibc ABI checks passed. Not tested on physical hardware. Requires an already working Sonix AP80 Pro Max boot menu. Back up the sonix folder first. No UPT or bootloader flashing is required. Upstream automatic SD-card updates are disabled to preserve Car Mode."
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release already exists; refusing to replace assets."
-            exit 1
+            gh release upload "$tag" \
+              sonix-ap80-car-mode-sdcard.zip sonix-ap80-car-mode-sdcard.zip.sha256 \
+              --clobber
+            gh release edit "$tag" --title "$title" --notes "$notes" --prerelease
+          else
+            gh release create "$tag" \
+              sonix-ap80-car-mode-sdcard.zip sonix-ap80-car-mode-sdcard.zip.sha256 \
+              --target "$GITHUB_SHA" --prerelease --title "$title" --notes "$notes"
           fi
-          gh release create "$tag" \
-            sonix-ap80-car-mode-sdcard.zip sonix-ap80-car-mode-sdcard.zip.sha256 \
-            --target "$GITHUB_SHA" --prerelease --title "AP80 Pro Max Car Mode 2.1.2-car.1" \
-            --notes "Experimental SD-card build. Host simulator, unit tests, MIPS build and glibc ABI checks passed. Not tested on physical hardware. Requires an already working Sonix AP80 Pro Max boot menu. Back up the sonix folder first. No UPT or bootloader flashing is required. Upstream automatic SD-card updates are disabled to preserve Car Mode."

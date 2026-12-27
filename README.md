@@ -15,7 +15,7 @@ Hidizs, HiBy, Rockbox or upstream Sonix release.
 | Feature | Upstream AP80 v2.1.2 | This fork |
 |---|---|---|
 | Playback screen | Standard Sonix now-playing layouts | Optional, dedicated Car Mode page |
-| Playback controls | Standard-sized player controls | Large previous, play/pause and next touch targets (up to 200 px tall) |
+| Playback controls | Standard-sized player controls | Large previous, play/pause and next touch targets (up to 188 px tall) |
 | Album art and metadata | Normal player layout | Compact 104 px cover, track title and artist; read-only progress indicator |
 | Quick panel | Standard set of shortcuts | Car Mode toggle in both normal and Glass styles; active-state highlight |
 | Display timeout | Normal power-management settings | Independent, persistent **Stay on** toggle; released automatically when Car Mode exits |
@@ -38,8 +38,9 @@ design. The demonstration artwork and metadata are illustrative.
 1. Swipe down from the top of the screen to open the quick panel.
 2. Tap the car icon to enter Car Mode; tap it again or use **Exit** to return.
 3. Toggle **Stay on** to keep the display active while Car Mode is open.
-   Your choice is saved. The explicit power button and power-off timers
-   continue to work.
+   Your choice is saved. While the screen stays lit, idle auto-power-off is
+   deferred; the explicit power button and fixed power-off timer continue to
+   work.
 4. Use the large playback controls or your car stereo's media controls.
    Do not interact with the screen while driving.
 

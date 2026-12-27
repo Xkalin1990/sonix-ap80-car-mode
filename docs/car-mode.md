@@ -1,4 +1,4 @@
-# AP80 Pro Max — Car Mode (2.1.2-car.1)
+# AP80 Pro Max — Car Mode (2.1.2-car.2)
 
 This branch adds a dedicated, high-contrast, touch-first playback view to the
 AP80 Pro Max's 360×640 UI. It is based on upstream release ap80-v2.1.2.
@@ -13,11 +13,15 @@ HiBy firmware, display driver, or create a UPT flashing file.
 - The quick panel places a Car Mode tile among the first eight slots when
   upgrading an existing layout; displaced controls remain available in Edit.
 - The mode shows 104 px cover art, track title/artist, playback position,
-  Bluetooth status, and three large previous/play-pause/next touch targets.
-  The progress indicator is read-only to avoid accidental seeking.
+  Bluetooth status (including the connected device name), and three large
+  previous/play-pause/next touch targets. The progress indicator is read-only
+  to avoid accidental seeking, and transport controls dim when no track is
+  loaded.
 - Stay on (enabled by default) is saved separately. It prevents display
-  auto-off while the Car Mode page is active, not power-off or explicit
-  screen-off. Exiting releases the hold and restores the previous page.
+  auto-off while the Car Mode page is active (which also defers idle
+  auto-power-off until the screen is turned off or Car Mode is exited; the
+  explicit power button and fixed power-off timer still work). Exiting
+  releases the hold and restores the previous page.
 - Do not operate the screen while driving; use the physical or car stereo
   controls instead.
 
