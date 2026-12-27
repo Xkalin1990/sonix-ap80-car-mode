@@ -1,3 +1,9 @@
+// RTLD_DEFAULT (used only by the host simulator's test screen selector)
+// is a GNU extension; glibc 2.35 requires this before any system headers.
+#if defined(HOST_BUILD) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "lvgl/lvgl.h"
 
 #include <dirent.h>
