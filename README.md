@@ -71,6 +71,28 @@ For an AP80 Pro Max that **already has a working Sonix boot menu**:
 run Sonix, see the [original AP80 project](https://github.com/Fos4ity/sonix-ap80)
 for its separate initial installation instructions and risks.
 
+## Experimental LocalSend receiver
+
+An optional separate build adds receive-only LocalSend support alongside Car
+Mode on the AP80 Pro Max. The existing Car Mode release remains available.
+
+- [LocalSend + Car Mode release and checksum](https://github.com/Xkalin1990/sonix-ap80-car-mode/releases/tag/ap80-car-v2.1.2-car.localsend.1)
+- [Download the SD-card ZIP](https://github.com/Xkalin1990/sonix-ap80-car-mode/releases/download/ap80-car-v2.1.2-car.localsend.1/sonix-ap80-car-mode-sdcard.zip)
+- [Receiver source and full instructions](https://github.com/Xkalin1990/sonix-ap80-car-mode/tree/localsend-receiver)
+
+Connect the player and phone/computer to the same trusted Wi-Fi network.
+Swipe down and tap the LocalSend tile to start receiving, tap again to stop,
+or hold to open receiver settings. You can also open **Wireless > LocalSend**.
+Choose an existing SD-card download folder (default **Music/Incoming**),
+optionally enable PIN verification, and accept or decline each incoming
+transfer on the player. The receiver stops when you leave its screen.
+
+Follow the SD-card installation instructions above; no firmware flash is
+needed for a device with the working Sonix boot menu. Simulator, MIPS build,
+protocol and emulated HTTPS transfer tests passed, but physical-device Wi-Fi,
+memory and phone compatibility remain unverified. Back up before installing
+and start with a small test file.
+
 ## Development and credits
 
 - [Car Mode technical notes and verification](docs/car-mode.md)
