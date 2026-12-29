@@ -81,6 +81,7 @@ typedef enum {
 	// Automatic power-off: tap on/off, hold for the Power settings.
 	QP_BTN_AUTO_OFF,
 	QP_BTN_CAR_MODE,
+	QP_BTN_LOCALSEND,
 	QP_BTN_COUNT,
 	QP_BTN_NONE = QP_BTN_COUNT, // an empty place in the grid
 } quickpanel_button_t;

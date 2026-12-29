@@ -2231,7 +2231,14 @@ static void test_screen_cb(lv_timer_t *t) {
 		discoverpage_open(strcmp(which, "discover_like") == 0);
 		return;
 	}
-	if (which && strcmp(which, "car_smoke") == 0) {
+	if (which && strcmp(which, "localsend_smoke") == 0) {
+  extern void quickpanel_test_localsend(void);
+  extern void localsend_page_test(void);
+  quickpanel_test_localsend();
+  localsend_page_test();
+  return;
+ }
+ if (which && strcmp(which, "car_smoke") == 0) {
 		extern void quickpanel_test_car_toggle(void);
 		quickpanel_test_car_toggle();
 		player_sheet_open(false);

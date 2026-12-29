@@ -17,6 +17,8 @@
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/nowplaying/carplayer.h"
+#include "src/gui/wireless/localsend.h"
+#include "src/system/net/localsend_proc.h"
 #include "src/gui/settings/ccsettings.h"
 #include "src/gui/shell/powermenu.h"
 #include "src/gui/shell/scrolltext.h"
@@ -143,7 +145,7 @@ static lv_obj_t *rockbox_btn;
 static lv_obj_t *bit_perfect_btn;
 static lv_obj_t *energy_saver_btn;
 static lv_obj_t *auto_off_btn;
-static lv_obj_t *car_mode_btn;
+static lv_obj_t *car_mode_btn, *localsend_btn;
 static lv_obj_t *tube_btn;
 
 // ---------------------------------------------------------------------------
@@ -185,6 +187,7 @@ static const char *const button_key[QP_BTN_COUNT] = {
 	[QP_BTN_TUBE] = "tube",
 	[QP_BTN_AUTO_OFF] = "auto_off",
 	[QP_BTN_CAR_MODE] = "car_mode",
+	[QP_BTN_LOCALSEND] = "localsend",
 };
 
 static const char *const button_tag[QP_BTN_COUNT] = {
@@ -211,6 +214,7 @@ static const char *const button_tag[QP_BTN_COUNT] = {
 	[QP_BTN_TUBE] = "tube_title",
 	[QP_BTN_AUTO_OFF] = "power_auto_power_off",
 	[QP_BTN_CAR_MODE] = "car_mode",
+	[QP_BTN_LOCALSEND] = "LocalSend",
 };
 
 static uint8_t slots[QP_SLOT_COUNT];  // the grid, QP_BTN_NONE where it is empty
@@ -1187,7 +1191,7 @@ static void order_load(void) {
 	// nobody has decided about is better offered than hidden -- except the two
 	// below, and the grid is already full without them.
 	for (int i = 0; i < QP_BTN_COUNT; i++) {
-		if (placed[i] || i == QP_BTN_CAR_MODE) {
+		if (placed[i] || i == QP_BTN_CAR_MODE || i == QP_BTN_LOCALSEND) {
 			continue;
 		}
 		// Crossfade, which the migration below is taking out on purpose, and the
@@ -1258,6 +1262,25 @@ static void order_load(void) {
 			uint8_t old = slots[i];
 			slots[i] = carry;
 			carry = old;
+		}
+		if (carry != QP_BTN_NONE) hidden[hidden_n++] = carry;
+	}
+
+	// Introduce LocalSend once without displacing Car Mode from the first
+	// eight. Preserve any displaced shortcut in the expanded grid or hidden list.
+	if (!placed[QP_BTN_LOCALSEND]) {
+		int at = -1;
+		for (int i = 0; i < QP_SLOT_VISIBLE; i++) {
+			if (slots[i] == QP_BTN_NONE) { at = i; break; }
+		}
+		if (at < 0) {
+			at = QP_SLOT_VISIBLE - 1;
+			if (slots[at] == QP_BTN_CAR_MODE) at--;
+		}
+		uint8_t carry = slots[at];
+		slots[at] = QP_BTN_LOCALSEND;
+		for (int i = QP_SLOT_VISIBLE; i < QP_SLOT_COUNT && carry != QP_BTN_NONE; i++) {
+			uint8_t old=slots[i]; slots[i]=carry; carry=old;
 		}
 		if (carry != QP_BTN_NONE) hidden[hidden_n++] = carry;
 	}
@@ -1361,6 +1384,8 @@ static lv_obj_t *button_widget(quickpanel_button_t which) {
 		return auto_off_btn;
 	case QP_BTN_CAR_MODE:
 		return car_mode_btn;
+	case QP_BTN_LOCALSEND:
+		return localsend_btn;
 	case QP_BTN_TUBE:
 		return tube_btn;
 	default:
@@ -1588,6 +1613,8 @@ const lv_image_dsc_t *quickpanel_button_icon(quickpanel_button_t button) {
 		return &icon_auto_off_quick;
 	case QP_BTN_CAR_MODE:
 		return &carplayer_quick_icon;
+	case QP_BTN_LOCALSEND:
+		return &localsend_quick_icon;
 	case QP_BTN_TUBE:
 		return &icon_tube_sound_quick;
 	default:
@@ -1689,6 +1716,7 @@ static void refresh_audio_buttons(void) {
 	circle_button_set_on(energy_saver_btn, power_energy_saver());
 	circle_button_set_on(auto_off_btn, power_auto_off_enabled());
 	circle_button_set_on(car_mode_btn, carplayer_is_active());
+	circle_button_set_on(localsend_btn, localsend_running());
 	circle_button_set_on(tube_btn, tubesim_get_mode() != TUBESIM_OFF);
 
 	// Bit-perfect holds the effects off (musicsettings.c): their buttons are
@@ -1946,6 +1974,21 @@ static void car_mode_long_cb(lv_event_t *e) {
 	car_long_consumed = true;
 	quickpanel_close();
 	carplayer_set_active(true);
+}
+
+// LocalSend lives only while the receive screen is open. Tap toggles;
+ // long press opens destination/PIN settings without starting the service.
+static bool localsend_long_consumed;
+static void localsend_pressed_cb(lv_event_t *e) {(void)e; localsend_long_consumed=false;}
+static void localsend_clicked_cb(lv_event_t *e) {
+	(void)e;
+	if (localsend_long_consumed) {localsend_long_consumed=false;return;}
+	bool enable=!localsend_running();
+	quickpanel_close();
+	if (enable) localsend_page_open(true); else localsend_page_stop();
+}
+static void localsend_long_cb(lv_event_t *e) {
+	(void)e;localsend_long_consumed=true;quickpanel_close();localsend_page_open(false);
 }
 
 // The Rockbox DSP master switch: everything on that page on or off at once,
@@ -2688,6 +2731,9 @@ static void pod_refresh_controls(void) {
 		case QP_BTN_CAR_MODE:
 			on = carplayer_is_active();
 			break;
+		case QP_BTN_LOCALSEND:
+			on = localsend_running();
+			break;
 		case QP_BTN_TUBE:
 			on = tubesim_get_mode() != TUBESIM_OFF;
 			disabled = pure;
@@ -3047,6 +3093,9 @@ static void pod_create_all_buttons(lv_obj_t *home, int size) {
 	lv_obj_add_event_cb(pod_btns[QP_BTN_CAR_MODE], car_mode_pressed_cb, LV_EVENT_PRESSED, NULL);
 	lv_obj_add_event_cb(pod_btns[QP_BTN_CAR_MODE], car_mode_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(pod_btns[QP_BTN_CAR_MODE], car_mode_long_cb, LV_EVENT_LONG_PRESSED, NULL);
+	lv_obj_add_event_cb(pod_btns[QP_BTN_LOCALSEND], localsend_pressed_cb, LV_EVENT_PRESSED, NULL);
+	lv_obj_add_event_cb(pod_btns[QP_BTN_LOCALSEND], localsend_clicked_cb, LV_EVENT_CLICKED, NULL);
+	lv_obj_add_event_cb(pod_btns[QP_BTN_LOCALSEND], localsend_long_cb, LV_EVENT_LONG_PRESSED, NULL);
 
 	if (TUBESIM_AVAILABLE) {
 		lv_obj_add_event_cb(pod_btns[QP_BTN_TUBE], tube_clicked_cb, LV_EVENT_CLICKED, NULL);
@@ -3636,6 +3685,10 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_add_event_cb(car_mode_btn, car_mode_pressed_cb, LV_EVENT_PRESSED, NULL);
 	lv_obj_add_event_cb(car_mode_btn, car_mode_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(car_mode_btn, car_mode_long_cb, LV_EVENT_LONG_PRESSED, NULL);
+	localsend_btn=make_circle_button(row,&localsend_quick_icon);
+	lv_obj_add_event_cb(localsend_btn,localsend_pressed_cb,LV_EVENT_PRESSED,NULL);
+	lv_obj_add_event_cb(localsend_btn,localsend_clicked_cb,LV_EVENT_CLICKED,NULL);
+	lv_obj_add_event_cb(localsend_btn,localsend_long_cb,LV_EVENT_LONG_PRESSED,NULL);
 
 	// Sound character: tap on/off, hold for its page. Not created at all while
 	// the effect is not offered (tubesim.h): order_load() keeps its button out
@@ -3902,6 +3955,19 @@ void quickpanel_init(gui_config_t *cfg) {
 
 #ifdef HOST_BUILD
 #include <assert.h>
+void quickpanel_test_localsend(void) {
+ assert(localsend_btn && pod_btns[QP_BTN_LOCALSEND]);
+ bool car=false, ls=false;
+ for(int i=0;i<QP_SLOT_VISIBLE;i++){car|=slots[i]==QP_BTN_CAR_MODE;ls|=slots[i]==QP_BTN_LOCALSEND;}
+ assert(car&&ls);
+ lv_obj_send_event(localsend_btn,LV_EVENT_PRESSED,NULL);
+ lv_obj_send_event(localsend_btn,LV_EVENT_LONG_PRESSED,NULL);
+ assert(lv_screen_active()==localsend_screen && !localsend_running());
+ lv_obj_send_event(pod_btns[QP_BTN_LOCALSEND],LV_EVENT_PRESSED,NULL);
+ lv_obj_send_event(pod_btns[QP_BTN_LOCALSEND],LV_EVENT_LONG_PRESSED,NULL);
+ assert(lv_screen_active()==localsend_screen && !localsend_running());
+ fprintf(stderr,"LSTEST: first-row migration and both quickpanel styles OK\n");
+}
 void quickpanel_test_car_toggle(void) {
 	assert(car_mode_btn && pod_btns[QP_BTN_CAR_MODE]);
 	bool found = false;

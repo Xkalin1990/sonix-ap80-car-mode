@@ -1,3 +1,4 @@
+#include "src/system/net/localsend_proc.h"
 #include "usb.h"
 
 #include "src/system/device/adb.h"
@@ -849,6 +850,7 @@ static void storage_export(void) {
 	// and the player write to the same medium, and the player reads a stale
 	// snapshot of the filesystem.
 	storage_active = true;
+	localsend_stop();
 
 	// Playback reads from the card; the library and the audiobook index hold
 	// open databases on it; the log usually *is* on it -- and an open

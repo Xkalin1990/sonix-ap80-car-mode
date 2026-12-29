@@ -18,6 +18,13 @@ bin="$repo/sonix-player/sonix_player"
 mkdir -p "$out/sonix/resource"
 cp "$here/sdcard/sonix.sh" "$out/sonix.sh"
 cp "$bin" "$out/sonix/sonix_player"
+# Optional standalone receive-only service. Only the dedicated LocalSend
+# workflow builds it; never bundle user settings or TLS keys.
+if [ -f "$here/localsend/sonix-localsend" ]; then
+    cp "$here/localsend/sonix-localsend" "$out/sonix/sonix-localsend"
+    cp "$here/localsend/GO-LICENSE" "$out/sonix/GO-LICENSE"
+    cp "$here/localsend/GO-PATENTS" "$out/sonix/GO-PATENTS"
+fi
 # Sonix's own resources (fonts, language, gui, components) ...
 cp -r "$repo/sonix-packer/assets/R3PII/usr/resource/sonix/." "$out/sonix/resource/"
 # ... then the AP80 extras on top (system-info.json, custom fonts, icon packs, skins)

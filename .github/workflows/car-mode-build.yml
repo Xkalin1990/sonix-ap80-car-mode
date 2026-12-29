@@ -1,9 +1,9 @@
-name: AP80 Car Mode build
+name: AP80 Car Mode and LocalSend build
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, car-mode]
+    branches: [main, car-mode, localsend-receiver]
 
 concurrency:
   group: car-mode-${{ github.ref }}
@@ -22,6 +22,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential git pkg-config libsdl2-dev libfreetype-dev libopusfile-dev libwavpack-dev libasound2-dev
+      - uses: actions/setup-go@v5
+        if: github.ref == 'refs/heads/localsend-receiver'
+        with:
+          go-version: '1.24.12'
+          cache: false
+      - name: Test LocalSend receiver
+        if: github.ref == 'refs/heads/localsend-receiver'
+        working-directory: ap80/localsend
+        run: |
+          go test -race -v ./...
+          go build -trimpath -o sonix-localsend-host .
+          python3 smoke.py ./sonix-localsend-host
       - name: Build and test
         working-directory: sonix-player
         run: |
@@ -29,6 +41,7 @@ jobs:
           make test
           bash tests/run.sh
           bash tests/car_mode_smoke.sh
+          bash tests/localsend_smoke.sh
       - name: Check resource keys
         run: python3 scripts/check_languages.py
 
@@ -59,12 +72,31 @@ jobs:
           test -x rockbox-toolchain/bin/mipsel-rockbox-linux-gnu-readelf
           make check-abi
           readelf -h sonix_player | grep -E 'Machine:.*MIPS'
+      - uses: actions/setup-go@v5
+        if: github.ref == 'refs/heads/localsend-receiver'
+        with:
+          go-version: '1.24.12'
+          cache: false
+      - name: Build and emulate MIPS LocalSend receiver
+        if: github.ref == 'refs/heads/localsend-receiver'
+        working-directory: ap80/localsend
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -trimpath -ldflags="-s -w" -o sonix-localsend .
+          readelf -h sonix-localsend | grep -E 'Machine:.*MIPS'
+          ! readelf -l sonix-localsend | grep INTERP
+          cp "$(go env GOROOT)/LICENSE" GO-LICENSE
+          cp "$(go env GOROOT)/PATENTS" GO-PATENTS
+          sudo apt-get install -y qemu-user
+          python3 smoke.py qemu-mipsel ./sonix-localsend
       - name: Package AP80 SD-card update only
         run: |
           ./ap80/make_sdcard.sh
           mv ap80/sonix-ap80-sdcard.zip ap80/sonix-ap80-car-mode-sdcard.zip
           cd ap80
           unzip -t sonix-ap80-car-mode-sdcard.zip
+          if [ "$GITHUB_REF_NAME" = "localsend-receiver" ]; then
+            unzip -l sonix-ap80-car-mode-sdcard.zip | grep -E 'sonix/sonix-localsend$'
+          fi
           sha256sum sonix-ap80-car-mode-sdcard.zip > sonix-ap80-car-mode-sdcard.zip.sha256
       - name: Upload tested build artifact (not a firmware flash)
         uses: actions/upload-artifact@v4
@@ -77,7 +109,7 @@ jobs:
 
   release:
     needs: device-package
-    if: github.repository == 'Xkalin1990/sonix-ap80-car-mode' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Xkalin1990/sonix-ap80-car-mode' && github.ref == 'refs/heads/localsend-receiver'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -95,15 +127,11 @@ jobs:
         run: |
           sha256sum -c sonix-ap80-car-mode-sdcard.zip.sha256
           tag="ap80-car-v${CAR_VERSION}"
-          title="AP80 Pro Max Car Mode ${CAR_VERSION}"
-          notes="Experimental SD-card build (${CAR_VERSION}). Host simulator, unit tests, MIPS build and glibc ABI checks passed. Not tested on physical hardware. Requires an already working Sonix AP80 Pro Max boot menu. Back up the sonix folder first. No UPT or bootloader flashing is required. Upstream automatic SD-card updates are disabled to preserve Car Mode."
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" \
-              sonix-ap80-car-mode-sdcard.zip sonix-ap80-car-mode-sdcard.zip.sha256 \
-              --clobber
-            gh release edit "$tag" --title "$title" --notes "$notes" --prerelease
-          else
-            gh release create "$tag" \
-              sonix-ap80-car-mode-sdcard.zip sonix-ap80-car-mode-sdcard.zip.sha256 \
-              --target "$GITHUB_SHA" --prerelease --title "$title" --notes "$notes"
+            echo "Release already exists; refusing to overwrite."
+            exit 1
           fi
+          gh release create "$tag" \
+            sonix-ap80-car-mode-sdcard.zip sonix-ap80-car-mode-sdcard.zip.sha256 \
+            --target "$GITHUB_SHA" --prerelease --title "AP80 Pro Max Car Mode + LocalSend ${CAR_VERSION}" \
+            --notes "Experimental receive-only LocalSend SD-card update. Supports configurable folder and per-transfer acceptance, optional PIN, HTTPS. Simulator, native MIPS cross-build, protocol tests and emulated receiver smoke test passed. Physical AP80 Pro Max validation is still required. Requires working Sonix boot menu. Back up the sonix directory and sonix.sh before replacing. No UPT or bootloader flashing. Current Car Mode release untouched."

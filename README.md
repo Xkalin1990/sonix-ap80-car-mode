@@ -82,3 +82,38 @@ Car Mode source is distributed under the same GPL-3.0-or-later licence as the
 upstream project. All credit for the original Sonix player goes to
 [Tartarus6/sonix-player](https://github.com/Tartarus6/sonix-player) and the
 original AP80 port to [Fos4ity](https://github.com/Fos4ity/sonix-ap80).
+
+## Experimental LocalSend receiver
+
+The separate `localsend-receiver` branch adds **receive-only** LocalSend v2.2
+support for the AP80 Pro Max. It does not install the full desktop/mobile app.
+
+- Swipe down for the LocalSend download-arrow tile (present in both control
+  centre styles, among the first eight shortcuts on first upgrade). Tap to
+  start listening, tap again to stop; hold to open settings without starting.
+- Alternatively open **Wireless > LocalSend**. Choose an existing folder on
+  the SD card or use the default **Music/Incoming**, created on start.
+  The choice is remembered. Create other folders in the built-in file manager.
+- Both devices must be on the same trusted Wi-Fi. Send from the official
+  LocalSend app, choose **AP80 Pro Max**, then accept or decline on the player.
+  Optional PIN verification is available before starting the receiver.
+- Transfers use HTTPS, one approved session at a time, file-specific random
+  tokens, bounded concurrency, and SHA-256 verification when supplied. An
+  existing file is never overwritten; duplicate names gain a numbered suffix.
+- The receiver stops when you leave its screen, turn it off, lose Wi-Fi/card,
+  attach the card over USB, or shut down. The library is checked when leaving.
+  Files are staged and published using atomic no-replace rename when
+  the card supports it, otherwise using an exclusively created final file.
+  Keep extra space for the largest file, and do not pull the card during
+  transfers. A sudden power loss can leave a partial file; do not delete
+  unrelated files to recover space.
+- No internet server, sending, background receiver, firmware flashing or
+  changes to the original Car Mode release. Only an experimental SD-card ZIP
+  built from this branch is appropriate. Back up `sonix/` and `sonix.sh` first.
+
+The receiver runs as a small, self-contained Go/Linux MIPS little-endian
+helper, with a low-memory runtime target and native LVGL controls. The AP80
+has only 64 MB RAM: emulator tests are not proof of physical memory headroom,
+wireless discovery, throughput, or compatibility with every LocalSend client.
+The first physical check should be a tiny synthetic file, followed by a
+small album, a duplicate name, a canceled transfer and a library refresh.

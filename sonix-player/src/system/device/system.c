@@ -1,3 +1,4 @@
+#include "src/system/net/localsend_proc.h"
 #include "system.h"
 
 #include <dirent.h>
@@ -881,6 +882,7 @@ static void card_databases_detach(void) {
 		return;
 	}
 	card_attached = false;
+	localsend_stop();
 
 	// Playback first. The playback thread keeps the track's descriptor open for
 	// the whole track -- and with "remember track" a track is loaded and paused

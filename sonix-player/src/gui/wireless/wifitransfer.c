@@ -1,4 +1,5 @@
 #include "wifitransfer.h"
+#include "src/gui/wireless/localsend.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -479,6 +480,7 @@ void wifitransfer_page_init(gui_config_t *cfg) {
 	lv_obj_t *container = settingsrow_page(wifitransfer_screen, cfg, "transfer");
 
 	settingsrow_toggle(container, "wifitransfer_title", &toggle, toggle_changed_cb);
+	settingsrow_add(container, "LocalSend", NULL, switch_screen_cb, localsend_screen);
 
 	status_label = lv_label_create(container);
 	lv_obj_set_width(status_label, lv_pct(100));

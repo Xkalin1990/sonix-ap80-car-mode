@@ -93,6 +93,8 @@
 #include "src/gui/shell/volume_overlay.h"
 #include "src/gui/wireless/wifisettings.h"
 #include "src/gui/wireless/wifitransfer.h"
+#include "src/gui/wireless/localsend.h"
+#include "src/system/net/localsend_proc.h"
 #include "src/gui/wireless/wireless.h"
 #include "src/system/bluetooth/bluetooth.h"
 #include "src/system/device/system.h"
@@ -514,7 +516,7 @@ static void modal_init(gui_config_t *cfg) {
 // move a position nobody is going to hear. The input thread asks this before it
 // starts one; receiver and DLNA ownership are its own checks.
 bool gui_seek_allowed(void) {
-	return !usbdac_is_active() && !wifitransfer_running() && !metronome_running();
+	return !usbdac_is_active() && !wifitransfer_running() && !localsend_running() && !metronome_running();
 }
 
 static void key_async_cb(void *user_data) {
@@ -524,7 +526,7 @@ static void key_async_cb(void *user_data) {
 	// that transport is not what the device is doing. Pressing them then does
 	// not do nothing -- it starts a local track underneath whatever is actually
 	// going on, which is worse than nothing.
-	if (usbdac_is_active() || wifitransfer_running()) {
+	if (usbdac_is_active() || wifitransfer_running() || localsend_running()) {
 		return;
 	}
 	// The same while the metronome holds the output.
@@ -672,6 +674,7 @@ void gui_init(gui_config_t *cfg) {
 	btreceiverpage_screen = lv_obj_create(NULL);
 	airpodspage_screen = lv_obj_create(NULL);
 	wifitransfer_screen = lv_obj_create(NULL);
+	localsend_screen = lv_obj_create(NULL);
 	airplay_screen = lv_obj_create(NULL);
 	dlna_screen = lv_obj_create(NULL);
 	sonixlink_screen = lv_obj_create(NULL);
@@ -709,6 +712,7 @@ void gui_init(gui_config_t *cfg) {
 	// have somewhere to point and the control centre's round buttons have a
 	// page to open on a long press.
 	wifisettings_init(cfg); labels_settle();
+	localsend_page_init(cfg); labels_settle();
 	wifitransfer_page_init(cfg); labels_settle(); // after wifisettings: its "no Wi-Fi" row points there
 	airplay_page_init(cfg); labels_settle();		 // likewise
 	dlna_page_init(cfg); labels_settle();		 // likewise: its "no Wi-Fi" row points there too

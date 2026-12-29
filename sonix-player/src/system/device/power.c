@@ -1,3 +1,4 @@
+#include "src/system/net/localsend_proc.h"
 /*
  * This file is largely LLM-written, be warned
  */
@@ -741,7 +742,7 @@ static bool player_is_busy(bool playing, uint32_t input_idle) {
 		   usb_storage_active() ||				   // the card exported over USB
 		   gearboy_running() ||					   // the emulator
 		   library_scan_running() ||			   // a scan, which is also writing to the card
-		   audiobookdb_scan_running() || wifitransfer_running() || dlna_running() || airplay_running() ||
+		   audiobookdb_scan_running() || wifitransfer_running() || localsend_running() || dlna_running() || airplay_running() ||
 		   sonixlink_is_connected() || // a phone driving the player, not a switch left on
 		   qobuzcache_downloading_id() > 0 || tidalcache_downloading_id() > 0 || ytmcache_downloading_id() > 0 ||
 		   podcastcache_downloading_id() > 0 || subsoniccache_fetching() ||
@@ -1344,6 +1345,7 @@ static void rtc_alarm_arm(void) {
 }
 
 void power_shutdown(void) {
+	localsend_stop();
 	// Where the music had got to, before anything else stops. The player's own
 	// poll writes this only every ten seconds while playing and on a change of
 	// state, so without this flush a power-off loses up to ten seconds -- and a
