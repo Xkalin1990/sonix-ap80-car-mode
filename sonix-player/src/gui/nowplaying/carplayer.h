@@ -17,6 +17,7 @@ void carplayer_release_cover(void);
 extern lv_image_dsc_t carplayer_quick_icon;
 #ifdef HOST_BUILD
 void carplayer_test_stay(void);
+void carplayer_test_transport(const char *a,const char *b,const char *c);
 #endif
 
 #endif

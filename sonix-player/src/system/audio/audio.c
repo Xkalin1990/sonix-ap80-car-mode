@@ -579,6 +579,32 @@ static void mark_stopped_unless_replaced(void) {
 		playback_status = AUDIO_STATUS_STOPPED;
 	}
 }
+// The command belongs to the latest request as well as its status. A queued
+// Next must survive an old decoder EOF, open error or failed PCM write.
+static void stop_command_unless_replaced(void) {
+	if (!play_request) {
+		audio_command = AUDIO_CMD_STOP;
+		playback_status = AUDIO_STATUS_STOPPED;
+	}
+}
+
+// Decide and publish completion under the same mutex as the replacement.
+// No old track may clear or overwrite the new track's request/status.
+// EOF can race a pause/seek just like Next. Keep the decoder alive and
+// return to the loop's command handler; it alone performs pause/seek/resume.
+static bool read_should_retry(void) {
+	return !play_request && !stop_thread && audio_command != AUDIO_CMD_STOP &&
+	       (seek_request || audio_command == AUDIO_CMD_PAUSE || audio_command == AUDIO_CMD_RESUME);
+}
+static bool finish_read_unless_replaced(bool cut_short, bool *retry_read) {
+	*retry_read=read_should_retry();
+	if (play_request || stop_thread || *retry_read) return false;
+	bool natural_end = audio_command == AUDIO_CMD_PLAY && !cut_short;
+	stop_command_unless_replaced();
+	track_completed = natural_end;
+	return natural_end;
+}
+
 
 static double progress_current_secs = 0.0;
 
@@ -610,7 +636,7 @@ static double opening_position(void) {
 // being written when it arrived belongs to the old position. Caller holds
 // audio_mutex.
 static void report_position(double seconds) {
-	if (!seek_request) {
+	if (!seek_request && !play_request) {
 		progress_current_secs = seconds;
 	}
 }
@@ -2893,9 +2919,13 @@ static bool pcm_reroute(snd_pcm_t **pcm, int channels, int rate, int bits, snd_p
 // retry of the whole track: close everything, pause, and play the same file
 // again from the top, so a failed start costs a half-second hiccup rather than
 // silence. One retry only, then a real stop.
+static bool retry_allowed(void) {
+	return !write_fail_retry_used && !play_request && !stop_thread &&
+	       audio_command == AUDIO_CMD_PLAY && !seek_request;
+}
 static bool retry_track_once(const char *filepath, const char *reason) {
 	pthread_mutex_lock(&audio_mutex);
-	if (write_fail_retry_used) {
+	if (!retry_allowed()) {
 		pthread_mutex_unlock(&audio_mutex);
 		return false;
 	}
@@ -3081,8 +3111,7 @@ static void play_wav_file(const char *filepath) {
 	if (parsed != WAV_OK) {
 		fprintf(stderr, "Audio: Failed to parse WAV metadata: %s\n", filepath);
 		pthread_mutex_lock(&audio_mutex);
-		audio_command = AUDIO_CMD_STOP;
-		playback_status = AUDIO_STATUS_STOPPED;
+		stop_command_unless_replaced();
 		pthread_mutex_unlock(&audio_mutex);
 		return;
 	}
@@ -3091,6 +3120,9 @@ static void play_wav_file(const char *filepath) {
 	double bytes_per_sec = (double)info.sample_rate * info.src_frame_bytes;
 	int src_frame_bytes = info.src_frame_bytes;
 	pthread_mutex_lock(&audio_mutex);
+	if(play_request || stop_thread || audio_command == AUDIO_CMD_STOP) {
+		pthread_mutex_unlock(&audio_mutex);fclose(f);return;
+	}
 	progress_total_secs = (double)info.data_size / bytes_per_sec;
 	progress_current_secs = opening_position();
 	progress_floor_secs = -1.0;
@@ -3119,8 +3151,7 @@ static void play_wav_file(const char *filepath) {
 	if (!pcm_handle) {
 		fclose(f);
 		pthread_mutex_lock(&audio_mutex);
-		audio_command = AUDIO_CMD_STOP;
-		playback_status = AUDIO_STATUS_STOPPED;
+		stop_command_unless_replaced();
 		pthread_mutex_unlock(&audio_mutex);
 		return;
 	}
@@ -3148,8 +3179,7 @@ static void play_wav_file(const char *filepath) {
 		snd_pcm_close(pcm_handle);
 		fclose(f);
 		pthread_mutex_lock(&audio_mutex);
-		audio_command = AUDIO_CMD_STOP;
-		playback_status = AUDIO_STATUS_STOPPED;
+		stop_command_unless_replaced();
 		pthread_mutex_unlock(&audio_mutex);
 		return;
 	}
@@ -3316,8 +3346,7 @@ static void play_wav_file(const char *filepath) {
 					pcm_handle = open_pcm_device(info.channels, info.sample_rate, info.out_bits, &new_period);
 					if (!pcm_handle) {
 						fprintf(stderr, "Audio: cannot reopen the device after a pause\n");
-						audio_command = AUDIO_CMD_STOP;
-						playback_status = AUDIO_STATUS_STOPPED;
+						stop_command_unless_replaced();
 						pthread_mutex_unlock(&audio_mutex);
 						break;
 					}
@@ -3339,8 +3368,7 @@ static void play_wav_file(const char *filepath) {
 							pcm_handle = NULL;
 							pcm_device_open = false;
 							playback_follow(NULL);
-							audio_command = AUDIO_CMD_STOP;
-							playback_status = AUDIO_STATUS_STOPPED;
+							stop_command_unless_replaced();
 							pthread_mutex_unlock(&audio_mutex);
 							break;
 						}
@@ -3370,8 +3398,7 @@ static void play_wav_file(const char *filepath) {
 								 &period_size)) {
 					fprintf(stderr, "Audio: reroute failed\n");
 					pthread_mutex_lock(&audio_mutex);
-					audio_command = AUDIO_CMD_STOP;
-					playback_status = AUDIO_STATUS_STOPPED;
+					stop_command_unless_replaced();
 					pthread_mutex_unlock(&audio_mutex);
 					break;
 				}
@@ -3430,8 +3457,8 @@ static void play_wav_file(const char *filepath) {
 					break;
 				}
 				pthread_mutex_lock(&audio_mutex);
-				audio_command = AUDIO_CMD_STOP;
-				playback_status = AUDIO_STATUS_STOPPED;
+				if(read_should_retry()){pthread_mutex_unlock(&audio_mutex);continue;}
+				stop_command_unless_replaced();
 				pthread_mutex_unlock(&audio_mutex);
 				break;
 			}
@@ -3444,11 +3471,10 @@ static void play_wav_file(const char *filepath) {
 			// It happens with tracks played while still downloading:
 			// abandoning the download makes the read in flight return empty.
 			pthread_mutex_lock(&audio_mutex);
-			bool natural_end = audio_command != AUDIO_CMD_STOP && !play_request;
-			audio_command = AUDIO_CMD_STOP;
-			playback_status = AUDIO_STATUS_STOPPED;
-			track_completed = natural_end;
+			bool retry_read;
+			bool natural_end = finish_read_unless_replaced(false,&retry_read);
 			pthread_mutex_unlock(&audio_mutex);
+			if(retry_read) continue;
 			played_to_the_end = natural_end;
 			if (natural_end && completion_hook) {
 				completion_hook();
@@ -3496,8 +3522,7 @@ static void play_wav_file(const char *filepath) {
 				break; // the thread loop picks the queued replay up
 			}
 			pthread_mutex_lock(&audio_mutex);
-			audio_command = AUDIO_CMD_STOP;
-			playback_status = AUDIO_STATUS_STOPPED;
+			stop_command_unless_replaced();
 			pthread_mutex_unlock(&audio_mutex);
 			break;
 		}
@@ -3647,8 +3672,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	if (!dec) {
 		fprintf(stderr, "Audio: Failed to open decoder for: %s\n", filepath);
 		pthread_mutex_lock(&audio_mutex);
-		audio_command = AUDIO_CMD_STOP;
-		playback_status = AUDIO_STATUS_STOPPED;
+		stop_command_unless_replaced();
 		pthread_mutex_unlock(&audio_mutex);
 		return;
 	}
@@ -3696,6 +3720,9 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	}
 
 	pthread_mutex_lock(&audio_mutex);
+	if(play_request || stop_thread || audio_command == AUDIO_CMD_STOP) {
+		pthread_mutex_unlock(&audio_mutex);decoder_close(dec);return;
+	}
 	progress_total_secs = (double)total_frames / sample_rate;
 	progress_current_secs = opening_position();
 	progress_floor_secs = -1.0;
@@ -3768,8 +3795,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 		set_dac_dop(0);
 		decoder_close(dec);
 		pthread_mutex_lock(&audio_mutex);
-		audio_command = AUDIO_CMD_STOP;
-		playback_status = AUDIO_STATUS_STOPPED;
+		stop_command_unless_replaced();
 		pthread_mutex_unlock(&audio_mutex);
 		return;
 	}
@@ -3790,8 +3816,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 		set_dac_dop(0);
 		decoder_close(dec);
 		pthread_mutex_lock(&audio_mutex);
-		audio_command = AUDIO_CMD_STOP;
-		playback_status = AUDIO_STATUS_STOPPED;
+		stop_command_unless_replaced();
 		pthread_mutex_unlock(&audio_mutex);
 		return;
 	}
@@ -4035,8 +4060,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 					pcm_handle = open_pcm_device(channels, out_rate, out_bits, &new_period);
 					if (!pcm_handle) {
 						fprintf(stderr, "Audio: cannot reopen the device after a pause\n");
-						audio_command = AUDIO_CMD_STOP;
-						playback_status = AUDIO_STATUS_STOPPED;
+						stop_command_unless_replaced();
 						pthread_mutex_unlock(&audio_mutex);
 						break;
 					}
@@ -4048,8 +4072,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 							pcm_handle = NULL;
 							pcm_device_open = false;
 							playback_follow(NULL);
-							audio_command = AUDIO_CMD_STOP;
-							playback_status = AUDIO_STATUS_STOPPED;
+							stop_command_unless_replaced();
 							pthread_mutex_unlock(&audio_mutex);
 							break;
 						}
@@ -4079,8 +4102,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 				if (!pcm_reroute(&pcm_handle, channels, out_rate, out_bits, &period_size)) {
 					fprintf(stderr, "Audio: reroute failed\n");
 					pthread_mutex_lock(&audio_mutex);
-					audio_command = AUDIO_CMD_STOP;
-					playback_status = AUDIO_STATUS_STOPPED;
+					stop_command_unless_replaced();
 					pthread_mutex_unlock(&audio_mutex);
 					break;
 				}
@@ -4270,8 +4292,8 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 					break;
 				}
 				pthread_mutex_lock(&audio_mutex);
-				audio_command = AUDIO_CMD_STOP;
-				playback_status = AUDIO_STATUS_STOPPED;
+				if(read_should_retry()){pthread_mutex_unlock(&audio_mutex);continue;}
+				stop_command_unless_replaced();
 				pthread_mutex_unlock(&audio_mutex);
 				break;
 			}
@@ -4298,11 +4320,10 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			bool cut_short = declared > 0 && sample_rate > 0 && reached + (uint64_t)sample_rate < declared;
 
 			pthread_mutex_lock(&audio_mutex);
-			bool natural_end = audio_command != AUDIO_CMD_STOP && !play_request && !cut_short;
-			audio_command = AUDIO_CMD_STOP;
-			playback_status = AUDIO_STATUS_STOPPED;
-			track_completed = natural_end;
+			bool retry_read;
+			bool natural_end = finish_read_unless_replaced(cut_short,&retry_read);
 			pthread_mutex_unlock(&audio_mutex);
+			if(retry_read) continue;
 			played_to_the_end = natural_end;
 			if (xfade_active && natural_end) {
 				// The head of the next track went out with this one's tail. The
@@ -4404,8 +4425,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 				break; // the thread loop picks the queued replay up
 			}
 			pthread_mutex_lock(&audio_mutex);
-			audio_command = AUDIO_CMD_STOP;
-			playback_status = AUDIO_STATUS_STOPPED;
+			stop_command_unless_replaced();
 			pthread_mutex_unlock(&audio_mutex);
 			break;
 		}
@@ -4728,6 +4748,7 @@ int audio_play(const char *filepath) {
 	pthread_mutex_lock(&audio_mutex);
 	restart_fresh_pending = false; // an explicit play beats the armed restart
 	strncpy(current_filepath, filepath, sizeof(current_filepath) - 1);
+	current_filepath[sizeof(current_filepath)-1]=0;
 	play_request = true;
 	play_request_ms = log_ms();
 	write_fail_retry_used = false;
@@ -4764,6 +4785,7 @@ int audio_play(const char *filepath) {
 	track_completed = false; // fresh playback; any prior completion is consumed
 	pthread_cond_signal(&audio_cond);
 	pthread_mutex_unlock(&audio_mutex);
+	playback_wake();
 	return 0;
 }
 
@@ -4787,6 +4809,9 @@ int audio_play_at(const char *filepath, double start_secs) {
 	write_fail_retry_used = false;
 	audio_command = AUDIO_CMD_PLAY;
 	playback_status = AUDIO_STATUS_PLAYING;
+	seek_request = false;
+	seek_target_secs = -1.0;
+	track_completed = false;
 	if (start_secs > 0) {
 		seek_request = true;
 		seek_target_secs = start_secs;
@@ -4797,6 +4822,7 @@ int audio_play_at(const char *filepath, double start_secs) {
 	pthread_mutex_unlock(&audio_mutex);
 
 	pthread_cond_signal(&audio_cond);
+	playback_wake();
 	return 0;
 }
 
@@ -4812,6 +4838,9 @@ int audio_play_paused(const char *filepath, double start_secs) {
 	write_fail_retry_used = false;
 	audio_command = AUDIO_CMD_PAUSE;
 	playback_status = AUDIO_STATUS_PAUSED;
+	seek_request = false;
+	seek_target_secs = -1.0;
+	track_completed = false;
 	if (start_secs > 0) {
 		seek_request = true;
 		seek_target_secs = start_secs;
@@ -4822,6 +4851,7 @@ int audio_play_paused(const char *filepath, double start_secs) {
 	pthread_mutex_unlock(&audio_mutex);
 
 	pthread_cond_signal(&audio_cond);
+	playback_wake();
 	return 0;
 }
 
@@ -5000,6 +5030,8 @@ void audio_resume(void) {
 void audio_stop(void) {
 	printf("stopping\n");
 	pthread_mutex_lock(&audio_mutex);
+	play_request = false;
+	play_request_ms = 0;
 	audio_command = AUDIO_CMD_STOP;
 	playback_status = AUDIO_STATUS_STOPPED;
 	seek_request = false;
@@ -5456,7 +5488,10 @@ int audio_external_write(const void *frames, int count) {
 
 	int written = 0;
 	long last_progress_ms = log_ms();
+	long hard_progress_ms = last_progress_ms;
 	while (written < count) {
+		// Bound repeated recovery attempts without actual sample progress.
+		if (log_ms() - hard_progress_ms > 2 * BT_WRITE_STALL_MS) break;
 		const void *chunk = (const char *)frames + (size_t)written * external_frame_bytes;
 		if (pcm_takes_s24(external_pcm, external_bits)) {
 			chunk = s24_from_s32(&external_s24, chunk, (size_t)(count - written) * (size_t)external_channels);
@@ -5465,6 +5500,7 @@ int audio_external_write(const void *frames, int count) {
 		if (got > 0) {
 			written += (int)got;
 			last_progress_ms = log_ms();
+			hard_progress_ms = last_progress_ms;
 			continue;
 		}
 		if (got == 0 || got == -EAGAIN) {
@@ -5485,14 +5521,15 @@ int audio_external_write(const void *frames, int count) {
 				external_underrun_logged_ms = log_ms();
 				fprintf(stderr, "audio: the external source ran dry (%u underruns since it opened)\n", external_underruns);
 			}
-			snd_pcm_prepare(external_pcm);
+			if (snd_pcm_prepare(external_pcm) < 0) break;
 			continue;
 		}
 		if (got == -ESTRPIPE) {
-			while (snd_pcm_resume(external_pcm) == -EAGAIN) {
+			while (snd_pcm_resume(external_pcm) == -EAGAIN &&
+			       log_ms() - hard_progress_ms <= 2 * BT_WRITE_STALL_MS) {
 				usleep(100 * 1000);
 			}
-			snd_pcm_prepare(external_pcm);
+			if (snd_pcm_prepare(external_pcm) < 0) break;
 			continue;
 		}
 		fprintf(stderr, "audio: external write failed: %s\n", snd_strerror((int)got));
@@ -5519,3 +5556,33 @@ void audio_external_end(void) {
 
 	pthread_mutex_unlock(&external_lock);
 }
+
+#ifdef HOST_BUILD
+#include <assert.h>
+void audio_test_replacement_guard(void) {
+	pthread_mutex_lock(&audio_mutex);
+	assert(!play_request && !playback_context_active);
+	audio_command_t old_command=audio_command;
+	audio_status_t old_status=playback_status;
+	bool old_completed=track_completed, old_retry=write_fail_retry_used;
+	// Model Next being queued while the outgoing decoder is blocked in read/write.
+	audio_command=AUDIO_CMD_PLAY;playback_status=AUDIO_STATUS_PLAYING;
+	play_request=true;track_completed=false;write_fail_retry_used=false;
+	bool retry_read;
+	assert(!finish_read_unless_replaced(false,&retry_read) && !retry_read);
+	stop_command_unless_replaced();
+	assert(play_request && audio_command==AUDIO_CMD_PLAY && playback_status==AUDIO_STATUS_PLAYING);
+	assert(!track_completed);
+	assert(!retry_allowed() && !write_fail_retry_used);
+	play_request=false;
+	bool old_seek=seek_request;
+	seek_request=true;
+	assert(!finish_read_unless_replaced(false,&retry_read) && retry_read && seek_request);
+	seek_request=false;audio_command=AUDIO_CMD_PAUSE;playback_status=AUDIO_STATUS_PAUSED;
+	assert(!finish_read_unless_replaced(false,&retry_read) && retry_read && audio_command==AUDIO_CMD_PAUSE);
+	seek_request=old_seek;audio_command=old_command;playback_status=old_status;
+	track_completed=old_completed;write_fail_retry_used=old_retry;
+	pthread_mutex_unlock(&audio_mutex);
+	fprintf(stderr,"CARTEST: old EOF and error cannot cancel pending replacement\n");
+}
+#endif

@@ -54,3 +54,5 @@ ap80/out/
 .karen/
 __pycache__/
 sonix-player/tmp/
+/ap80/gba/build-host/
+/ap80/gba/build-target/

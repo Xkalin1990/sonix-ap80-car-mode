@@ -65,9 +65,10 @@ type prepare struct {
 	Files map[string]fileMeta `json:"files"`
 }
 type item struct {
-	meta       fileMeta
-	token      string
-	busy, done bool
+	meta               fileMeta
+	token              string
+	busy, done, failed bool
+	received           int64
 }
 type session struct {
 	id, peer, cert, alias string
@@ -76,6 +77,8 @@ type session struct {
 	expires               time.Time
 	approved, canceled    bool
 	active                int
+	ctx                   context.Context
+	cancel                context.CancelFunc
 }
 type receiver struct {
 	mu                  sync.Mutex
@@ -86,7 +89,9 @@ type receiver struct {
 	stop                context.Context
 	// At most two concurrent writes, on a small device. Completed files stay.
 	slots chan struct{}
-	last  string
+	// Serialize publication: at most one fallback copy needs extra card space.
+	publishMu sync.Mutex
+	last      string
 }
 
 func nonce() string {
@@ -195,6 +200,8 @@ func writeJSON(w http.ResponseWriter, v any) {
 }
 func readJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxMeta)
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
+	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
 	d := json.NewDecoder(r.Body)
 	if e := d.Decode(v); e != nil {
 		return e
@@ -215,6 +222,9 @@ func (s *receiver) statusLocked() {
 			state = "pending"
 		} else {
 			state = "receiving"
+			if q.active == 0 && q.hasFailure() {
+				state = "retrying"
+			}
 		}
 	} else if s.last != "" {
 		state = s.last
@@ -227,12 +237,26 @@ func (s *receiver) statusLocked() {
 	}
 }
 func (s *receiver) status() { s.mu.Lock(); defer s.mu.Unlock(); s.statusLocked() }
+func (q *session) hasFailure() bool {
+	for _, f := range q.files {
+		if f.failed {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *receiver) expire() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if q := s.current; q != nil && time.Now().After(q.expires) && q.active == 0 {
+		q.cancel()
 		s.current = nil
-		s.last = "ready"
+		if q.approved {
+			s.last = "failed"
+		} else {
+			s.last = "ready"
+		}
 	}
 	s.statusLocked()
 }
@@ -279,11 +303,17 @@ func (s *receiver) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	if s.current != nil {
-		s.mu.Unlock()
-		http.Error(w, "Busy", 409)
-		return
+	if old := s.current; old != nil {
+		// A failed idle batch may be replaced by a freshly approved request
+		// from the same peer; never displace a healthy or active transfer.
+		if old.active != 0 || !old.hasFailure() || old.peer != q.peer || old.cert != q.cert {
+			s.mu.Unlock()
+			http.Error(w, "Busy", 409)
+			return
+		}
+		old.cancel()
 	}
+	q.ctx, q.cancel = context.WithCancel(s.stop)
 	s.current = q
 	s.last = ""
 	s.statusLocked()
@@ -295,6 +325,7 @@ func (s *receiver) approve(w http.ResponseWriter, r *http.Request) {
 	fail := func() {
 		s.mu.Lock()
 		if s.current == q {
+			q.cancel()
 			s.current = nil
 			s.last = "ready"
 			s.statusLocked()
@@ -385,13 +416,30 @@ func (s *receiver) upload(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 		s.finish(q, f, false)
 		return
-	case <-s.stop.Done():
+	case <-q.ctx.Done():
 		s.finish(q, f, false)
 		return
 	}
 	defer func() { <-s.slots }()
 	ok := false
 	defer func() { s.finish(q, f, ok) }()
+	// A sender cancel must unblock a stalled socket promptly, even when
+	// no bytes have arrived. Stop the callback before returning the socket.
+	controller := http.NewResponseController(w)
+	readEnded := make(chan struct{})
+	stopRead := context.AfterFunc(q.ctx, func() {
+		_ = controller.SetReadDeadline(time.Now())
+		close(readEnded)
+	})
+	defer func() {
+		if !stopRead() {
+			<-readEnded
+		}
+	}()
+	if q.ctx.Err() != nil || r.Context().Err() != nil {
+		http.Error(w, "Canceled", 403)
+		return
+	}
 	if e := mkdirs(s.root, path.Dir(f.meta.Name)); e != nil {
 		http.Error(w, "Cannot create folder", 500)
 		return
@@ -421,7 +469,12 @@ func (s *receiver) upload(w http.ResponseWriter, r *http.Request) {
 		if remain := f.meta.Size - count; remain < int64(len(buf)) {
 			buf = buf[:int(remain)]
 		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
+		_ = controller.SetReadDeadline(time.Now().Add(90 * time.Second))
+		if q.ctx.Err() != nil {
+			dst.Close()
+			http.Error(w, "Canceled", 403)
+			return
+		}
 		n, er := r.Body.Read(buf)
 		if n > 0 {
 			if _, e = dst.Write(buf[:n]); e != nil {
@@ -433,6 +486,7 @@ func (s *receiver) upload(w http.ResponseWriter, r *http.Request) {
 			count += int64(n)
 			s.mu.Lock()
 			q.received += int64(n)
+			f.received += int64(n)
 			q.expires = time.Now().Add(10 * time.Minute)
 			s.mu.Unlock()
 		}
@@ -443,12 +497,18 @@ func (s *receiver) upload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var extra [1]byte
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = controller.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if q.ctx.Err() != nil {
+		dst.Close()
+		http.Error(w, "Canceled", 403)
+		return
+	}
 	if n, er := r.Body.Read(extra[:]); n != 0 || er != io.EOF {
 		dst.Close()
 		http.Error(w, "Incorrect length", 400)
 		return
 	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	if e = dst.Sync(); e != nil {
 		dst.Close()
 		http.Error(w, "SD sync failed", 500)
@@ -465,6 +525,8 @@ func (s *receiver) upload(w http.ResponseWriter, r *http.Request) {
 	// On the AP80's Linux 4.4 kernel, use an atomic no-replace rename
 	// when this card filesystem supports it. Old drivers can reject the
 	// flag; the exclusive-copy fallback below is deliberately conservative.
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
 	name := f.meta.Name
 	ext := path.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
@@ -475,7 +537,7 @@ func (s *receiver) upload(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		canceled := q.canceled
 		s.mu.Unlock()
-		if canceled || s.stop.Err() != nil {
+		if canceled || s.stop.Err() != nil || r.Context().Err() != nil {
 			http.Error(w, "Canceled", 403)
 			return
 		}
@@ -528,7 +590,7 @@ func (s *receiver) upload(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		canceled := q.canceled
 		s.mu.Unlock()
-		if canceled || s.stop.Err() != nil {
+		if canceled || s.stop.Err() != nil || r.Context().Err() != nil {
 			http.Error(w, "Canceled", 403)
 			return
 		}
@@ -566,18 +628,27 @@ func (s *receiver) finish(q *session, f *item, ok bool) {
 	q.active--
 	f.done = ok
 	if !ok {
-		q.canceled = true
+		// A dropped/invalid file must not poison an approved batch.
+		// Roll back only its uncommitted bytes and allow its token to retry.
+		q.received -= f.received
+		f.received = 0
 	}
+	f.failed = !ok
+	q.expires = time.Now().Add(10 * time.Minute)
 	if q.active == 0 {
+		if q.hasFailure() {
+			q.expires = time.Now().Add(2 * time.Minute)
+		}
 		complete := true
 		for _, i := range q.files {
 			complete = complete && i.done
 		}
 		if complete || q.canceled {
+			q.cancel()
 			if complete {
 				s.last = "complete"
 			} else {
-				s.last = "failed"
+				s.last = "canceled"
 			}
 			if s.current == q {
 				s.current = nil
@@ -595,6 +666,7 @@ func (s *receiver) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.canceled = true
+	q.cancel()
 	if q.active == 0 {
 		s.current = nil
 		s.last = "canceled"

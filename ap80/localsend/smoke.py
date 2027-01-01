@@ -36,8 +36,8 @@ with tempfile.TemporaryDirectory() as tmp:
         pin = ready[2]; assert len(pin) == 6
         data = b"synthetic file transfer test\0"*100000
         metadata = {"info":{"alias":"Test sender","version":"2.0","protocol":"https"},
-                    "files":{"a":{"id":"a","fileName":"test/fixture.flac","size":len(data),
-                                   "sha256":hashlib.sha256(data).hexdigest()}}}
+                    "files":{key:{"id":key,"fileName":"test/fixture.bin","size":len(data),
+                                   "sha256":hashlib.sha256(data).hexdigest()} for key in "abcdef"}}
         reply = []
         th = threading.Thread(target=lambda:reply.append(req("prepare-upload?pin="+pin,
                                            json.dumps(metadata).encode())))
@@ -50,11 +50,23 @@ with tempfile.TemporaryDirectory() as tmp:
         (state/"decision.tmp").rename(state/"decision")
         th.join(25); assert reply and reply[0][0]==200, reply
         token=json.loads(reply[0][1])
-        code,_=req("upload?sessionId="+token["sessionId"]+"&fileId=a&token="+token["files"]["a"],data)
-        assert code==200,code
-        assert (root/"Music/Incoming/test/fixture.flac").read_bytes()==data
+        def upload(key, body):
+            return req("upload?sessionId="+token["sessionId"]+"&fileId="+key+"&token="+token["files"][key],body)[0]
+        assert upload("a",data)==200
+        # Same announced length, invalid checksum. It must not cancel the batch.
+        assert upload("b",b"x"*len(data))==422
+        workers = []
+        results = {}
+        for key in "cdef":
+            worker = threading.Thread(target=lambda k=key: results.update({k:upload(k,data)}))
+            workers.append(worker); worker.start()
+        for worker in workers: worker.join(30)
+        assert results == {key:200 for key in "cdef"},results
+        assert upload("b",data)==200
+        received=list((root/"Music/Incoming/test").glob("*.bin"))
+        assert len(received)==6 and all(p.read_bytes()==data for p in received),received
         assert not list(root.rglob("*.part"))
-        print("Packaged receiver HTTPS transfer and folder/approval IPC passed")
+        print("Packaged receiver HTTPS batch, checksum failure, parallel retry and folder/approval IPC passed")
     finally:
         proc.terminate()
         try: proc.wait(8)

@@ -18,6 +18,7 @@ bool gearboy_start(const char *rom_path, const char *title) {
 }
 void gearboy_stop(void) {}
 bool gearboy_running(void) { return false; }
+void gearboy_set_gba_frameskip(bool on) { (void)on; }
 bool gearboy_failed(void) { return true; }
 const char *gearboy_title(void) { return ""; }
 const uint16_t *gearboy_screen(void) { return NULL; }
@@ -50,6 +51,7 @@ void gearboy_refresh_video_settings(void) {}
 #include "src/system/audio/audio.h"
 #include "src/system/core/config.h"
 #include "src/system/gearboy/gbdb.h"
+#include "gbaworker.h"
 
 // APU rate. 44100 is what this DAC plays without any resampling, and what
 // Gearboy is tuned for.
@@ -138,6 +140,8 @@ static volatile bool want_loadstate;
 static volatile int state_result;
 
 static char rom_path[512];
+static bool is_gba;
+static volatile bool gba_frameskip;
 static char title[GEARBOY_TITLE_MAX];
 
 // ---------------------------------------------------------------------------
@@ -180,6 +184,7 @@ void gearboy_refresh_video_settings(void) {
 }
 
 bool gearboy_running(void) { return running_flag; }
+void gearboy_set_gba_frameskip(bool on) { gba_frameskip = on; }
 bool gearboy_failed(void) { return failed_flag; }
 const char *gearboy_title(void) { return title; }
 const uint16_t *gearboy_screen(void) { return screen; }
@@ -260,6 +265,22 @@ void gearboy_set_panel_width(int width) {
 	line_coverage(row_line, out_h, GB_HEIGHT);
 }
 
+static void blit_gba(const uint16_t *src, uint16_t *dst) {
+	// 3:2 native image, no stretching. Preserve the existing portrait control
+	// layout: unused picture rows are a black L/R shoulder-button strip.
+	int h = out_w * GBA_HEIGHT / GBA_WIDTH;
+	static int old_w, xmap[480];
+	if (old_w != out_w) {
+		for (int x=0; x<out_w; ++x) xmap[x]=x*GBA_WIDTH/out_w;
+		old_w=out_w;
+	}
+	for (int y=0; y<h; ++y) {
+		const uint16_t *row=src+(y*GBA_HEIGHT/h)*GBA_WIDTH;
+		for(int x=0;x<out_w;++x)dst[y*out_w+x]=row[xmap[x]];
+	}
+	memset(dst+(size_t)h*out_w,0,(size_t)(out_h-h)*out_w*2);
+}
+
 bool gearboy_present(void) {
 	if (!screen || gb_ready_index < 0) {
 		return false;
@@ -274,7 +295,9 @@ bool gearboy_present(void) {
 			return false;
 		}
 		__sync_synchronize();
-		if (!out_3x) {
+		if (is_gba) {
+			blit_gba(gb_frames[index], screen);
+		} else if (!out_3x) {
 			blit_spans(gb_frames[index], screen, g_shader);
 		} else if (g_shader != 0) {
 			blit3x_grid(gb_frames[index], screen, g_shader);
@@ -548,8 +571,70 @@ static void speed_account(long us) {
 	}
 }
 
+// Convert the GBA's fixed 32768 Hz PCM to the player's known-good 44100 Hz
+// output. The phase and previous sample survive frame boundaries.
+static int gba_resample(const int16_t *src,int frames,int16_t *dst,int *phase,int16_t prev[2]) {
+	int n=0;
+	for(int i=0;i<frames;++i) {
+		*phase += SAMPLE_RATE;
+		while(*phase >= GBA_AUDIO_RATE && n+2 <= GB_AUDIO_MAX_SAMPLES) {
+			*phase -= GBA_AUDIO_RATE;
+			for(int c=0;c<2;++c) {
+				int32_t d=(int32_t)src[2*i+c]-prev[c];
+				dst[n++]=(int16_t)(prev[c]+d*(SAMPLE_RATE-*phase)/SAMPLE_RATE);
+			}
+		}
+		prev[0]=src[2*i];prev[1]=src[2*i+1];
+	}
+	return n/2;
+}
+
+static void *gba_emu_worker(void) {
+	char saves[GBROM_PATH_MAX+32];
+	snprintf(saves,sizeof(saves),"%s",gbdb_saves_dir());
+	gba_worker *core=gba_worker_start(rom_path,saves);
+	if(!core){fprintf(stderr,"gba: cannot start (ROM, memory, save folder or executable)\n");failed_flag=true;running_flag=false;return NULL;}
+	bool have_audio=audio_external_begin_yielding(SAMPLE_RATE,2,16,AUDIO_BUFFER_MS_CGB);
+	int16_t samples[GBA_AUDIO_MAX_FRAMES*2],prev[2]={0,0};
+	int phase=0;
+	while(!stop_flag) {
+		long start=mono_us();
+		if(have_audio && audio_external_wanted()){audio_external_end();have_audio=false;}
+		if(paused_flag) {
+			if(want_savestate){want_savestate=false;state_result=gba_worker_state(core,false)?1:-1;}
+			if(want_loadstate){want_loadstate=false;state_result=gba_worker_state(core,true)?2:-2;}
+			if(have_audio){
+				memset(audio_buf,0,PAUSE_FRAMES*2*sizeof(*audio_buf));
+				if(audio_external_write(audio_buf,PAUSE_FRAMES)<PAUSE_FRAMES){audio_external_end();have_audio=false;}
+			}
+			if(!have_audio)usleep(16000);
+			continue;
+		}
+		int in_frames=0;bool new_video=false;
+		if(!gba_worker_frame(core,key_mask,gba_frameskip,gb_frames[gb_write_index],samples,&in_frames,&new_video)) {
+			fprintf(stderr,"gba: worker failed or timed out\n");failed_flag=true;break;
+		}
+		if(new_video)publish_frame();
+		speed_account(mono_us()-start);
+		int out_frames=gba_resample(samples,in_frames,audio_buf,&phase,prev);
+		if(have_audio) {
+			if(!out_frames){out_frames=PAUSE_FRAMES;memset(audio_buf,0,out_frames*2*sizeof(*audio_buf));}
+			if(audio_external_write(audio_buf,out_frames)<out_frames){audio_external_end();have_audio=false;}
+		}
+		if(!have_audio){
+			long rest=16743-(mono_us()-start);
+			if(rest>0)usleep((unsigned)rest);
+		}
+	}
+	if(have_audio)audio_external_end();
+	gba_worker_stop(core);
+	running_flag=false;
+	return NULL;
+}
+
 static void *emu_worker(void *unused) {
 	(void)unused;
+	if(is_gba) return gba_emu_worker();
 
 	// Declared before the two gotos to `done` so neither jumps over an
 	// initialisation.
@@ -723,11 +808,16 @@ bool gearboy_start(const char *rom_path_in, const char *title_in) {
 	}
 	if (!screen || !gb_frames[0] || !gb_frames[1] || !audio_buf) {
 		fprintf(stderr, "gearboy: not enough memory for the buffers\n");
+		free(screen);screen=NULL;
+		for(int i=0;i<GB_FRAME_BUFFERS;++i){free(gb_frames[i]);gb_frames[i]=NULL;}
+		free(audio_buf);audio_buf=NULL;
 		failed_flag = true;
 		return false;
 	}
 
 	snprintf(rom_path, sizeof(rom_path), "%s", rom_path_in);
+	is_gba = gba_is_rom(rom_path);
+	gba_frameskip = config_get_bool("gba", "frameskip", false);
 	snprintf(title, sizeof(title), "%s", title_in && title_in[0] ? title_in : rom_path_in);
 
 	frame_count = 0;

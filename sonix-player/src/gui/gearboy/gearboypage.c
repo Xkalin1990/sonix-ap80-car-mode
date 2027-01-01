@@ -24,11 +24,13 @@ static lv_obj_t *list_box;
 static lv_obj_t *status_label;
 static lv_obj_t *btn_gb;
 static lv_obj_t *btn_gbc;
+static lv_obj_t *btn_gba;
 
 // Which of the two pills is selected. ROMs live in two folders (Games/GB and
 // Games/GBC) for two different machines, so they are shown as two lists rather
 // than one list needing a subtitle on every entry.
-static bool show_color;
+enum { VIEW_GB, VIEW_GBC, VIEW_GBA };
+static int show_system;
 
 // The list the rows are showing. Rows carry the index, not the pointer, so the
 // array can be freed and rebuilt without a surviving row dangling.
@@ -76,14 +78,13 @@ static void add_row(int index) {
 }
 
 static void refresh_view_buttons(void) {
-	lv_obj_t *const buttons[] = {btn_gb, btn_gbc};
-	const bool colour[] = {false, true};
+	lv_obj_t *const buttons[] = {btn_gb, btn_gbc, btn_gba};
 
 	for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++) {
 		if (!buttons[i]) {
 			continue;
 		}
-		bool on = colour[i] == show_color;
+		bool on = (int)i == show_system;
 		lv_obj_set_style_bg_color(buttons[i], on ? theme()->accent : theme()->surface_pressed, 0);
 		lv_obj_set_style_text_color(lv_obj_get_child(buttons[i], 0), on ? lv_color_white() : theme()->text_primary, 0);
 	}
@@ -94,7 +95,8 @@ static void rebuild_rows(void) {
 
 	int shown = 0;
 	for (int i = 0; i < rom_count; i++) {
-		if (roms[i].color == show_color) {
+		int system = roms[i].gba ? VIEW_GBA : roms[i].color ? VIEW_GBC : VIEW_GB;
+		if (system == show_system) {
 			add_row(i);
 			shown++;
 		}
@@ -105,7 +107,7 @@ static void rebuild_rows(void) {
 		return;
 	}
 
-	lv_label_set_text(status_label, show_color ? tr("gearboy_empty_note")
+	lv_label_set_text(status_label, show_system == VIEW_GBA ? tr("gba_empty_note") : show_system == VIEW_GBC ? tr("gearboy_empty_note")
 											   : tr("gearboy_empty_gb_note"));
 	lv_obj_set_hidden(status_label, false);
 }
@@ -114,20 +116,20 @@ static void pick_view_cb(lv_event_t *e) {
 	if (switcher_back_drag_active() || player_sheet_drag_active()) {
 		return;
 	}
-	show_color = (bool)(uintptr_t)lv_event_get_user_data(e);
+	show_system = (int)(uintptr_t)lv_event_get_user_data(e);
 	refresh_view_buttons();
 	rebuild_rows();
 	lv_obj_scroll_to_y(list_box, 0, LV_ANIM_OFF);
 }
 
-static lv_obj_t *make_view_choice(lv_obj_t *parent, const char *text, bool color) {
+static lv_obj_t *make_view_choice(lv_obj_t *parent, const char *text, int system) {
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_size(btn, LV_SIZE_CONTENT, 56);
-	lv_obj_set_style_pad_hor(btn, 26, 0);
+	lv_obj_set_style_pad_hor(btn, 18, 0);
 	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
-	lv_obj_add_event_cb(btn, pick_view_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)color);
+	lv_obj_add_event_cb(btn, pick_view_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)system);
 
 	// "GB" and "GBC" arrive as tags ("gearboy_gb"/"gearboy_gbc") and go through
 	// tr(): each language maps them to the right capitalization, so the pills
@@ -309,8 +311,9 @@ void gearboypage_init(gui_config_t *cfg) {
 	lv_obj_set_scrollable(chooser, false);
 	lv_obj_set_flex_flow(chooser, LV_FLEX_FLOW_ROW);
 
-	btn_gb = make_view_choice(chooser, "gearboy_gb", false);
-	btn_gbc = make_view_choice(chooser, "gearboy_gbc", true);
+	btn_gb = make_view_choice(chooser, "gearboy_gb", VIEW_GB);
+	btn_gbc = make_view_choice(chooser, "gearboy_gbc", VIEW_GBC);
+	btn_gba = make_view_choice(chooser, "gearboy_gba", VIEW_GBA);
 
 	list_box = lv_obj_create(container);
 	lv_obj_set_width(list_box, lv_pct(100));
@@ -341,3 +344,27 @@ void gearboypage_init(gui_config_t *cfg) {
 	lv_obj_add_event_cb(gearboypage_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	switcher_attach_back_gesture(gearboypage_screen);
 }
+
+#ifdef HOST_BUILD
+#include <assert.h>
+static void gba_catalogue_test_tick(lv_timer_t *timer) {
+	if(scanning)return;
+	assert(lv_screen_active()==gearboypage_screen);
+	int gb=0,gbc=0,gba=0;
+	for(int i=0;i<rom_count;++i){
+		if(roms[i].gba)gba++;else if(roms[i].color)gbc++;else gb++;
+	}
+	assert(gb==1 && gbc==1 && gba==1);
+	lv_obj_send_event(btn_gba,LV_EVENT_CLICKED,NULL);
+	assert(lv_obj_get_child_count(list_box)==1);
+	lv_obj_t *row=lv_obj_get_child(list_box,0);
+	lv_timer_delete(timer);
+	lv_obj_send_event(row,LV_EVENT_CLICKED,NULL);
+	extern void gearboyplay_test_gba(void);
+	gearboyplay_test_gba();
+}
+void gearboypage_test_gba(void){
+	switch_screen(gearboypage_screen);
+	lv_timer_create(gba_catalogue_test_tick,250,NULL);
+}
+#endif

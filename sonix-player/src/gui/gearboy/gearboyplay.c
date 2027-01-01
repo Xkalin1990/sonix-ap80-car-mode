@@ -5,6 +5,7 @@
 #include "lvgl/src/misc/lv_timer_private.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "lvgl/lvgl.h"
@@ -19,6 +20,8 @@
 #include "src/gui/shell/volume_overlay.h"
 #include "src/system/gearboy/gbinput.h"
 #include "src/system/gearboy/gearboy.h"
+#include "src/system/gearboy/gbaworker.h"
+#include "src/system/core/config.h"
 #include "src/system/core/lang.h"
 
 lv_obj_t *gearboyplay_screen;
@@ -202,6 +205,14 @@ static uint16_t fallback_keys;
 // emulator running behind a page still animating into view.
 static char pending_rom[512];
 static char pending_title[GEARBOY_TITLE_MAX];
+static bool gba_active;
+static lv_obj_t *shoulders[2], *settings_row, *frameskip_row;
+#define SHOULDER_Y (GAME_W * GBA_HEIGHT / GBA_WIDTH + L(6))
+#define SHOULDER_H L(42)
+#define SHOULDER_W L(125)
+#define SHOULDER_L_X L(14)
+#define SHOULDER_R_X (GAME_W - SHOULDER_W - L(14))
+
 
 static void menu_open(void);
 static void menu_close_and_resume(void);
@@ -246,6 +257,10 @@ static int build_zones(gbinput_zone_t *out, int max) {
 	// overlap, but the rule holds and is worth keeping visible.
 	if (n < max) {
 		out[n++] = (gbinput_zone_t){MENU_X, MENU_Y, MENU_W, MENU_H, GBINPUT_KEY_MENU};
+	}
+	if (gba_active) {
+		if(n<max)out[n++]=(gbinput_zone_t){SHOULDER_L_X,SHOULDER_Y,SHOULDER_W,SHOULDER_H,GBA_KEY_L};
+		if(n<max)out[n++]=(gbinput_zone_t){SHOULDER_R_X,SHOULDER_Y,SHOULDER_W,SHOULDER_H,GBA_KEY_R};
 	}
 	if (pill_row) {
 		if (n < max) {
@@ -529,6 +544,16 @@ static void menu_settings_cb(lv_event_t *e) {
 	switch_screen(gearboysettings_screen);
 }
 
+static void frameskip_cb(lv_event_t *e) {
+	(void)e;
+	if(menu_still_deaf())return;
+	bool on=!config_get_bool("gba","frameskip",false);
+	config_set_bool("gba","frameskip",on);config_save();
+	gearboy_set_gba_frameskip(on);
+	lv_label_set_text(lv_obj_get_child(frameskip_row,0),tr(on?"gba_frameskip_on":"gba_frameskip_off"));
+	menu_close_and_resume();
+}
+
 static lv_obj_t *menu_row(lv_obj_t *parent, const char *text, lv_event_cb_t cb) {
 	lv_obj_t *row = lv_btn_create(parent);
 	lv_obj_set_size(row, lv_pct(100), 76);
@@ -578,7 +603,9 @@ static void build_menu(void) {
 
 	menu_row(card, "gearboy_create_save_state", menu_savestate_cb);
 	menu_row(card, "gearboy_load_save_state", menu_loadstate_cb);
-	menu_row(card, "settings", menu_settings_cb);
+	settings_row=menu_row(card, "settings", menu_settings_cb);
+	frameskip_row=menu_row(card, "gba_frameskip_off", frameskip_cb);
+	lv_obj_set_hidden(frameskip_row,true);
 	menu_row(card, "gearboy_quit_the_game", menu_exit_cb);
 }
 
@@ -746,6 +773,11 @@ static void screen_loaded_cb(lv_event_t *e) {
 	volume_overlay_allow_outside_player(true);
 
 	if (pending_rom[0]) {
+		gba_active=gba_is_rom(pending_rom);
+		for(int i=0;i<2;++i)lv_obj_set_hidden(shoulders[i],!gba_active);
+		lv_obj_set_hidden(settings_row,gba_active);
+		lv_obj_set_hidden(frameskip_row,!gba_active);
+		lv_label_set_text(lv_obj_get_child(frameskip_row,0),tr(config_get_bool("gba","frameskip",false)?"gba_frameskip_on":"gba_frameskip_off"));
 		gearboy_start(pending_rom, pending_title);
 		pending_rom[0] = '\0';
 	}
@@ -932,6 +964,18 @@ void gearboyplay_init(gui_config_t *cfg) {
 		build_pill(gearboyplay_screen, PILL_X0 + PILL_W + PILL_GAP, "START", GB_KEY_START);
 	}
 
+	// GBA's 3:2 display leaves a strip just above the usual controls.
+	// Never overlay the picture or make these zones active on GB/GBC.
+	for(int i=0;i<2;++i) {
+		int x=i?SHOULDER_R_X:SHOULDER_L_X;
+		lv_obj_t *o=pressable(gearboyplay_screen,x,SHOULDER_Y,SHOULDER_W,SHOULDER_H,i?GBA_KEY_R:GBA_KEY_L);
+		lv_obj_set_style_bg_color(o,lv_color_make(58,58,62),0);
+		lv_obj_set_style_bg_opa(o,LV_OPA_COVER,0);
+		lv_obj_set_style_radius(o,L(10),0);
+		lv_obj_t *lbl=lv_label_create(o);
+		lv_label_set_text(lbl,i?"R":"L");lv_obj_set_style_text_color(lbl,lv_color_white(),0);
+		lv_obj_center(lbl);lv_obj_set_hidden(o,true);shoulders[i]=o;
+	}
 	// The menu and the badge last: they are the only two things that must sit
 	// above everything else on the page.
 	build_menu();
@@ -948,3 +992,54 @@ void gearboyplay_init(gui_config_t *cfg) {
 	// not "leave". The way out is the menu, opened by pressing the middle of
 	// the picture.
 }
+
+#ifdef HOST_BUILD
+#include <assert.h>
+static unsigned gba_test_stage;
+static uint32_t gba_test_started, gba_test_last;
+static void gba_test_tick(lv_timer_t *t) {
+	if(lv_tick_elaps(gba_test_started)>12000){fprintf(stderr,"GBATEST: timed out stage %u\n",gba_test_stage);abort();}
+	if(gba_test_stage==7){
+		if(!gearboy_running()){
+			lv_timer_delete(t);
+			fprintf(stderr,"GBATEST: catalogue, actual GBA UI, shoulders, save/load and exit OK\n");
+		}
+		return;
+	}
+	if(lv_screen_active()!=gearboyplay_screen || !gearboy_frame_count())return;
+	assert(!gearboy_failed());
+	if(gba_test_stage<3) {
+		if(gearboy_frame_count()-gba_test_last<5)return;
+		assert(gba_active&&!lv_obj_is_hidden(shoulders[0])&&!lv_obj_is_hidden(shoulders[1]));
+		assert(gearboy_present());
+		uint16_t px=gearboy_screen()[0];
+		if(gba_test_stage==0){
+			assert((px>>11)>(px&31));
+			lv_obj_send_event(shoulders[0],LV_EVENT_PRESSED,NULL);
+		}else if(gba_test_stage==1){
+			assert(((px>>5)&63)>(px>>11));
+			lv_obj_send_event(shoulders[0],LV_EVENT_RELEASED,NULL);
+			lv_obj_send_event(shoulders[1],LV_EVENT_PRESSED,NULL);
+		}else {
+			assert((px&31)>(px>>11));
+			lv_obj_send_event(shoulders[1],LV_EVENT_RELEASED,NULL);
+			menu_open();
+		}
+		gba_test_last=gearboy_frame_count();gba_test_stage++;
+	}else if(gba_test_stage==3&&!menu_still_deaf()){
+		assert(gearboy_paused());menu_savestate_cb(NULL);gba_test_stage++;
+	}else if(gba_test_stage==4&&!waiting_for_state&&!gearboy_paused()){
+		menu_open();gba_test_stage++;
+	}else if(gba_test_stage==5&&!menu_still_deaf()){
+		menu_loadstate_cb(NULL);gba_test_stage++;
+	}else if(gba_test_stage==6&&!waiting_for_state&&!gearboy_paused()){
+		menu_open();gba_test_stage=8;
+	}else if(gba_test_stage==8&&!menu_still_deaf()){
+		menu_exit_cb(NULL);gba_test_stage=7;
+	}
+}
+void gearboyplay_test_gba(void){
+	gba_test_started=lv_tick_get();gba_test_stage=0;gba_test_last=0;
+	lv_timer_create(gba_test_tick,100,NULL);
+}
+#endif

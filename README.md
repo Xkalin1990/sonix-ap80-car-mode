@@ -117,3 +117,43 @@ has only 64 MB RAM: emulator tests are not proof of physical memory headroom,
 wireless discovery, throughput, or compatibility with every LocalSend client.
 The first physical check should be a tiny synthetic file, followed by a
 small album, a duplicate name, a canceled transfer and a library refresh.
+
+## Experimental GBA + Car Mode + LocalSend update (gba-car-fixes)
+
+This branch is based on the published LocalSend receiver release and leaves
+its previous tag, original Car Mode release and stock HiBy/Rockbox untouched.
+
+- **GBA:** Open the existing Game Boy menu and choose the GBA tab. Copy your
+  own legally obtained, uncompressed `.gba` ROMs (up to 32 MiB) to the card;
+  `Games/GBA` is recommended. GB/GBC and their existing saves still use
+  Gearboy. GBA uses a separate gpSP process with a 3:2 screen, L/R touch buttons,
+  a paused menu, one save-state slot and optional frameskip. Cartridge RAM
+  and states are stored in `Games/Saves` under distinct hashed names so
+  same-name ROMs in different folders do not collide. Moving a ROM to a different
+  relative path changes its save name; back up the saves first. GBA ZIPs are not
+  supported; extract your own archives on a computer. The bundled open BIOS
+  replacement is part of upstream gpSP; there is no proprietary Nintendo BIOS
+  or game in the package. A compatible legal BIOS you provide can optionally
+  be named `Games/BIOS/gba_bios.bin`. Some titles need it.
+- **Memory:** gpSP uses a maximum 6 MiB ROM paging cache and a small MIPS
+  translation cache. GBA refuses to start below 16 MiB available; stop
+  LocalSend and other sources before launching. Cold starts, demanding games,
+  card speed and real audio timing must be validated on the actual AP80 Pro Max.
+- **Car Mode:** The artist row now lays out at entry using fixed geometry
+  rather than stale LVGL coordinates. Outgoing decoder completion/error no
+  longer overwrites a newer track request; Next wakes the PCM wait. A dedicated
+  mode button cycles Sonix's existing persisted normal, stop-after-track,
+  repeat-all, repeat-track, shuffle and shuffle-repeat modes; unavailable for
+  live streams, ordered queues and DLNA.
+- **LocalSend:** interrupted files can retry without undoing already completed
+  batch members; incomplete files are cleaned up and explicit cancel still
+  ends the session.
+
+Build the experimental release with the repository's CI or use:
+`cd sonix-player && make -j2 target`, then `./ap80/gba/build.sh target`
+from the repository root, build the existing MIPS LocalSend helper, and
+`./ap80/make_sdcard.sh`. The ZIP includes the standalone worker's source,
+frontend protocol/build recipe and GPL licence. It does not include UPT files.
+Back up **sonix**, **sonix.sh** and **Games/Saves**, then merge the supplied
+files into the SD card. Do not delete the folder first, format the card or
+flash firmware. This is an experimental release, not device-certified.

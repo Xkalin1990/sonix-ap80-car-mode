@@ -176,6 +176,8 @@ static void poll_cb(lv_timer_t *timer){
   if(pct>100)pct=100;
   lv_bar_set_value(progress,pct,LV_ANIM_OFF);
   snprintf(msg,sizeof(msg),"Receiving from %s\n%.1f / %.1f MB",s.sender,(double)s.received/1048576.,(double)s.total/1048576.);
+ }else if(!strcmp(s.state,"retrying")){
+  snprintf(msg,sizeof(msg),"A file was interrupted.\nRetry the file or start a new transfer.\nCompleted files kept.\nPIN: %s",pin);
  }else if(!strcmp(s.state,"complete")){
   snprintf(msg,sizeof(msg),"Transfer complete.\nReady for another transfer.\nPIN: %s",pin);
  }else if(!strcmp(s.state,"failed")||!strcmp(s.state,"canceled")){

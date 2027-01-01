@@ -18,6 +18,8 @@
 #include "src/system/core/lang.h"
 #include "src/system/device/power.h"
 #include "src/system/playback/device_state.h"
+#include "src/system/playback/playlist.h"
+#include "src/system/remote/dlna.h"
 #include "src/system/streaming/radio.h"
 
 // An independent, opaque, deliberately high-contrast page. No animation,
@@ -28,9 +30,11 @@ static lv_timer_t *tick;
 static lv_obj_t *title_label, *artist_label, *cover_img, *cover_note;
 static lv_obj_t *progress, *elapsed_label, *duration_label;
 static lv_obj_t *prev_btn, *prev_img, *play_btn, *play_img, *next_btn, *next_img;
-static lv_obj_t *stay_switch, *bt_label;
+static lv_obj_t *stay_switch, *bt_label, *mode_btn, *mode_img, *mode_label;
 static const lv_image_dsc_t *cover_shown;
 static char last_title[512], last_artist[256], last_bt[96];
+static int metadata_y, metadata_width;
+static bool metadata_valid;
 static const unsigned bg = 0x101215, card = 0x24282e, soft = 0xb6bdc7,
 					  ink = 0xf4f6f8, accent = 0xadd6ff;
 
@@ -142,6 +146,51 @@ void carplayer_notify_update(void) {
 	if (carplayer_is_active() && tick) lv_timer_ready(tick);
 }
 
+static void refresh_mode(bool allowed) {
+	const lv_image_dsc_t *icon = &icon_repeat_off;
+	const char *mode = "car_mode_normal";
+	switch (playlist_get_mode()) {
+	case PLAYBACK_MODE_STOP_AFTER: icon = &icon_repeat_stop; mode = "car_mode_stop_after"; break;
+	case PLAYBACK_MODE_REPEAT_ALL: icon = &icon_repeat_all; mode = "car_mode_repeat_all"; break;
+	case PLAYBACK_MODE_REPEAT_ONE: icon = &icon_repeat_one; mode = "car_mode_repeat_one"; break;
+	case PLAYBACK_MODE_SHUFFLE: icon = &icon_shuffle; mode = "car_mode_shuffle"; break;
+	case PLAYBACK_MODE_SHUFFLE_REPEAT: icon = &icon_shuffle_repeat; mode = "car_mode_shuffle_repeat"; break;
+	default: break;
+	}
+	set_glyph(mode_img, icon);
+	text_if_changed(mode_label, tr(mode));
+	lv_obj_set_state(mode_btn, LV_STATE_DISABLED, !allowed);
+}
+
+static void update_metadata(const char *title,const char *artist) {
+	if (!artist) artist = "";
+	// LV_LABEL_LONG_DOT rewrites the label text buffer in place, so compare
+	// against our cached raw strings rather than lv_label_get_text() to avoid
+	// re-setting ellipsized labels on every 500 ms tick.
+	char title_buf[sizeof(last_title)];
+	snprintf(title_buf, sizeof(title_buf), "%s", title);
+	if (!metadata_valid || strcmp(last_title, title_buf) != 0) {
+		memcpy(last_title, title_buf, sizeof(last_title));
+		lv_label_set_text(title_label, title);
+		// Both metadata lines form one block. Reserve the second title line
+		// only when the track needs it, rather than leaving a blank line.
+		lv_point_t title_size;
+		lv_text_get_size(&title_size, title, &font_ui_24_bold, 0, 0,
+			metadata_width, LV_TEXT_FLAG_NONE);
+		// SCREEN_LOADED can run before LVGL computes positions. Use the
+		// known layout coordinates instead of stale cached geometry.
+		lv_obj_set_y(artist_label, metadata_y +
+			(title_size.y > 32 ? 66 : 36));
+	}
+	char artist_buf[sizeof(last_artist)];
+	snprintf(artist_buf, sizeof(artist_buf), "%s", artist);
+	if (!metadata_valid || strcmp(last_artist, artist_buf) != 0) {
+		memcpy(last_artist, artist_buf, sizeof(last_artist));
+		lv_label_set_text(artist_label, artist);
+	}
+	metadata_valid = true;
+}
+
 static void refresh(void) {
 	if (!carplayer_is_active()) return;
 	device_state_t st;
@@ -155,29 +204,7 @@ static void refresh(void) {
 		title = st.metadata.title[0] ? st.metadata.title : (slash ? slash + 1 : st.current_file);
 		artist = metadata_shown_artist(&st.metadata);
 	}
-	if (!artist) artist = "";
-	// LV_LABEL_LONG_DOT rewrites the label text buffer in place, so compare
-	// against our cached raw strings rather than lv_label_get_text() to avoid
-	// re-setting ellipsized labels on every 500 ms tick.
-	char title_buf[sizeof(last_title)];
-	snprintf(title_buf, sizeof(title_buf), "%s", title);
-	if (strcmp(last_title, title_buf) != 0) {
-		memcpy(last_title, title_buf, sizeof(last_title));
-		lv_label_set_text(title_label, title);
-		// Both metadata lines form one block. Reserve the second title line
-		// only when the track needs it, rather than leaving a blank line.
-		lv_point_t title_size;
-		lv_text_get_size(&title_size, title, &font_ui_24_bold, 0, 0,
-			lv_obj_get_width(title_label), LV_TEXT_FLAG_NONE);
-		lv_obj_set_y(artist_label, lv_obj_get_y(title_label) +
-			(title_size.y > 32 ? 66 : 36));
-	}
-	char artist_buf[sizeof(last_artist)];
-	snprintf(artist_buf, sizeof(artist_buf), "%s", artist);
-	if (strcmp(last_artist, artist_buf) != 0) {
-		memcpy(last_artist, artist_buf, sizeof(last_artist));
-		lv_label_set_text(artist_label, artist);
-	}
+	update_metadata(title,artist);
 	const lv_image_dsc_t *cover = player_cover_image();
 	if (cover != cover_shown) {
 		carplayer_release_cover();
@@ -212,6 +239,7 @@ static void refresh(void) {
 	lv_obj_set_state(prev_btn, LV_STATE_DISABLED, !has_source || connecting || !allow_steps);
 	lv_obj_set_state(next_btn, LV_STATE_DISABLED, !has_source || connecting || !allow_steps);
 	lv_obj_set_state(play_btn, LV_STATE_DISABLED, !has_source || connecting);
+	refresh_mode(!st.live && !playlist_is_ordered() && !dlna_owns_playback());
 
 	bt_state_t bt = bluetooth_get_state();
 	char bt_buf[96];
@@ -234,9 +262,17 @@ static void refresh(void) {
 }
 
 static void poll_cb(lv_timer_t *timer) { (void)timer; refresh(); }
-static void prev_cb(lv_event_t *e) { (void)e; player_screen_prev(); refresh(); }
+static void prev_cb(lv_event_t *e) { (void)e; if(dlna_owns_playback()) player_key_prev(); else player_screen_prev(); refresh(); }
 static void play_cb(lv_event_t *e) { (void)e; player_key_play_pause(); refresh(); }
-static void next_cb(lv_event_t *e) { (void)e; player_screen_next(); refresh(); }
+static void next_cb(lv_event_t *e) { (void)e; if(dlna_owns_playback()) player_key_next(); else player_screen_next(); refresh(); }
+
+static void mode_cb(lv_event_t *e) {
+	(void)e;
+	if (lv_obj_has_state(mode_btn, LV_STATE_DISABLED)) return;
+	playlist_cycle_mode();
+	player_mode_changed();
+	refresh();
+}
 
 static void stay_changed(lv_event_t *e) {
 	(void)e;
@@ -247,7 +283,8 @@ static void stay_changed(lv_event_t *e) {
 }
 static void loaded(lv_event_t *e) {
 	(void)e;
-	last_title[0] = last_artist[0] = last_bt[0] = '\0';
+	metadata_valid = false;
+	last_bt[0] = '\0';
 	topbar_tint_on_screen(screen, true, lv_color_hex(bg), lv_color_hex(ink));
 	power_hold_screen_for_car(stay_on);
 	lv_timer_resume(tick);
@@ -299,10 +336,11 @@ void carplayer_init(gui_config_t *cfg) {
 	int art = cw < 300 ? 88 : 104;
 	int info_y = top + 52, time_y = info_y + art + 20;
 	int transport_y = time_y + 57;
-	int transport_h = body_h - (transport_y - top) - 120;
+	int transport_h = body_h - (transport_y - top) - 180;
 	if (transport_h > 188) transport_h = 188;
 	if (transport_h < 70) transport_h = 70;
-	int stay_y = transport_y + transport_h + 20;
+	int mode_y = transport_y + transport_h + 12;
+	int stay_y = mode_y + 58;
 
 	label(screen, m, top + 4, cw - 108, 38, &font_ui_24_bold, ink, tr("car_mode"));
 	lv_obj_t *exit = button(screen, w - m - 96, top, 96, 44, false, exit_cb);
@@ -318,7 +356,9 @@ void carplayer_init(gui_config_t *cfg) {
 	lv_image_set_inner_align(cover_img, LV_IMAGE_ALIGN_CONTAIN);
 	lv_obj_center(cover_img);
 	lv_obj_set_hidden(cover_img, true);
-	title_label = label(screen, m + art + 14, info_y + 2, cw - art - 14, 66,
+	metadata_y = info_y + 2;
+	metadata_width = cw - art - 14;
+	title_label = label(screen, m + art + 14, metadata_y, metadata_width, 66,
 						&font_ui_24_bold, ink, tr("quickpanel_no_track"));
 	artist_label = label(screen, m + art + 14, info_y + 68, cw - art - 14, 34,
 						 &font_ui_18, soft, "");
@@ -346,6 +386,11 @@ void carplayer_init(gui_config_t *cfg) {
 	next_btn = button(screen, m + side + middle + 2 * gap, transport_y, side, transport_h, false, next_cb);
 	next_img = glyph(next_btn, &icon_skip_forward_large, ink);
 
+	mode_btn = button(screen, m, mode_y, cw, 48, false, mode_cb);
+	mode_img = glyph(mode_btn, &icon_repeat_off, soft);
+	lv_obj_align(mode_img, LV_ALIGN_LEFT_MID, 15, 0);
+	mode_label = label(mode_btn, 58, 8, cw - 70, 32, &font_ui_20, ink, tr("car_mode_normal"));
+
 	lv_obj_t *stay = plain(screen, m, stay_y, cw, 65, card, 14);
 	label(stay, 13, 19, cw - 92, 32, &font_ui_20, ink, tr("car_stay_on"));
 	stay_switch = lv_switch_create(stay);
@@ -372,6 +417,10 @@ void carplayer_init(gui_config_t *cfg) {
 #include <assert.h>
 void carplayer_test_stay(void) {
 	assert(carplayer_is_active());
+	lv_obj_update_layout(screen);
+	assert(lv_obj_get_y(title_label) == metadata_y);
+	assert(lv_obj_get_y(artist_label) == metadata_y + 36 ||
+	       lv_obj_get_y(artist_label) == metadata_y + 66);
 	assert(power_test_car_hold() == stay_on);
 	bool initial = stay_on;
 	lv_obj_set_state(stay_switch, LV_STATE_CHECKED, false);
@@ -384,6 +433,76 @@ void carplayer_test_stay(void) {
 	assert(config_get_bool("car_mode", "stay_on", false));
 	lv_obj_set_state(stay_switch, LV_STATE_CHECKED, initial);
 	lv_obj_send_event(stay_switch, LV_EVENT_VALUE_CHANGED, NULL);
+	// Exercise stale geometry even when the screen is loaded before layout.
+	metadata_valid=false;
+	update_metadata("Short","Artist");
+	lv_obj_update_layout(screen);
+	assert(lv_obj_get_y(artist_label)==metadata_y+36);
+	metadata_valid=false;
+	update_metadata("A very long title that requires two lines on this screen","Artist");
+	lv_obj_update_layout(screen);
+	assert(lv_obj_get_y(artist_label)==metadata_y+66);
+	metadata_valid=false;
+	update_metadata("Short","");
+	lv_obj_update_layout(screen);
+	assert(lv_obj_get_y(artist_label)==metadata_y+36 && lv_label_get_text(artist_label)[0]==0);
+	metadata_valid=false;
+	refresh();
+	playback_mode_t previous=playlist_get_mode();
+	playlist_set_mode(PLAYBACK_MODE_NORMAL);
+	refresh_mode(true);
+	playback_mode_t order[]={PLAYBACK_MODE_STOP_AFTER,PLAYBACK_MODE_REPEAT_ALL,PLAYBACK_MODE_REPEAT_ONE,PLAYBACK_MODE_SHUFFLE,PLAYBACK_MODE_SHUFFLE_REPEAT,PLAYBACK_MODE_NORMAL};
+	for(unsigned i=0;i<sizeof(order)/sizeof(order[0]);++i){
+		lv_obj_send_event(mode_btn,LV_EVENT_CLICKED,NULL);
+		assert(playlist_get_mode()==order[i] && config_get_int("player","playback_mode",-1)==order[i]);
+	}
+	playlist_set_mode(previous);player_mode_changed();refresh_mode(true);
+	fprintf(stderr,"CARTEST: first-entry metadata layout, empty artist and six playback modes OK\n");
 	fprintf(stderr, "CARTEST: stay toggle, persistence and independent power hold OK\n");
+}
+#endif
+
+#ifdef HOST_BUILD
+static const char *transport_tracks[3];
+static uint32_t transport_start;
+static int transport_stage;
+static void transport_test_tick(lv_timer_t *t) {
+	device_state_t st;device_state_get(&st);
+	if(lv_tick_elaps(transport_start)>18000){fprintf(stderr,"CARTEST: timed out stage %d, %s %.3f status=%d\n",transport_stage,st.current_file,st.progress_current_secs,st.status);abort();}
+	bool music=st.status==AUDIO_STATUS_PLAYING && st.progress_current_secs>0.12;
+	switch(transport_stage) {
+	case 0:
+		if(music&&!strcmp(st.current_file,transport_tracks[0])){lv_obj_send_event(next_btn,LV_EVENT_CLICKED,NULL);transport_stage++;}
+		break;
+	case 1:
+		if(music&&!strcmp(st.current_file,transport_tracks[1])){lv_obj_send_event(play_btn,LV_EVENT_CLICKED,NULL);transport_stage++;}
+		break;
+	case 2:
+		if(st.status==AUDIO_STATUS_PAUSED){lv_obj_send_event(play_btn,LV_EVENT_CLICKED,NULL);transport_stage++;}
+		break;
+	case 3:
+		if(music&&!strcmp(st.current_file,transport_tracks[1])){lv_obj_send_event(prev_btn,LV_EVENT_CLICKED,NULL);transport_stage++;}
+		break;
+	case 4:
+		if(music&&!strcmp(st.current_file,transport_tracks[0])){
+			lv_obj_send_event(next_btn,LV_EVENT_CLICKED,NULL);lv_obj_send_event(next_btn,LV_EVENT_CLICKED,NULL);transport_stage++;
+		}
+		break;
+	case 5:
+		if(music&&!strcmp(st.current_file,transport_tracks[2])){
+			lv_timer_delete(t);audio_stop();carplayer_set_active(false);
+			fprintf(stderr,"CARTEST: actual track Next, pause/resume, Prev and rapid skip OK\n");
+		}
+		break;
+	}
+}
+void carplayer_test_transport(const char *a,const char *b,const char *c) {
+	assert(a&&b&&c);
+	transport_tracks[0]=a;transport_tracks[1]=b;transport_tracks[2]=c;
+	playlist_set_mode(PLAYBACK_MODE_NORMAL);
+	device_state_play_list(transport_tracks,3,0);
+	carplayer_set_active(true);
+	transport_stage=0;transport_start=lv_tick_get();
+	lv_timer_create(transport_test_tick,50,NULL);
 }
 #endif

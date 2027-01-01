@@ -118,5 +118,7 @@ int gearboy_take_state_result(void);
 // frames, and the scaler uses the shader on the next frame. Boot ROMs only
 // take effect from the next game.
 void gearboy_refresh_video_settings(void);
+// GBA only: alternate-frame rendering for slower titles.
+void gearboy_set_gba_frameskip(bool on);
 
 #endif /* GEARBOY_H */

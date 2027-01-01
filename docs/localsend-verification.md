@@ -18,3 +18,9 @@
   Android/Linux LocalSend, PIN, cancellation, paths and library scan before
   accepting large batches. Close receiver before playing music. If unstable,
   restore the prior SD-card backup; do not flash firmware.
+
+## Batch recovery change
+- A failed upload no longer cancels other files in the accepted batch. Its token may be retried; partial bytes are subtracted from progress. Completed files remain untouched.
+- The same sender may request a fresh, manually approved batch after a failed idle batch; failed idle sessions expire after two minutes. Sender cancel still cancels the entire batch.
+- Atomic no-replace rename remains preferred; older FAT/exFAT drivers may require the existing exclusive-copy fallback. Fallback publication is serialized so the one-largest-file storage reserve remains sufficient even with two upload workers. A sudden device power loss during fallback may leave a partial final file; the receiver cannot promise crash-atomic publication on those old filesystems.
+- Metadata reads are bounded; upload read inactivity allows up to 90 seconds, with explicit cancellation unblocking a stalled read. The 512-file and two concurrent write memory bounds remain unchanged.

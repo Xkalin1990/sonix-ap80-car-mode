@@ -545,9 +545,10 @@ typedef struct {
 static void consider_file(walk_t *w, const char *path, const char *name, bool in_gbc_dir) {
 	bool gb = has_ext(name, ".gb");
 	bool gbc = has_ext(name, ".gbc");
+	bool gba = has_ext(name, ".gba");
 	bool zip = has_ext(name, ".zip");
 	bool bin = has_ext(name, ".bin");
-	if (!gb && !gbc && !zip && !bin) {
+	if (!gb && !gbc && !gba && !zip && !bin) {
 		return;
 	}
 
@@ -582,7 +583,11 @@ static void consider_file(walk_t *w, const char *path, const char *name, bool in
 	snprintf(r.path, sizeof(r.path), "%s", path);
 	snprintf(r.file, sizeof(r.file), "%.*s", (int)sizeof(r.file) - 1, name);
 
-	if (zip) {
+	if (gba) {
+		// GBA uses a separate core; raw cartridges (up to 32 MiB) only.
+		if (st.st_size < 192 || st.st_size > 32 * 1024 * 1024) return;
+		r.gba = true;
+	} else if (zip) {
 		// A compressed cartridge is smaller than its 32 KB minimum.
 		bool zcolor = false;
 		if (st.st_size < 64 || st.st_size > ROM_MAX_SIZE || !zip_rom_entry(path, &zcolor)) {
@@ -735,11 +740,11 @@ static void list_save(const gbrom_t *items, int count, const char *root, const c
 		fprintf(stderr, "gbdb: the game list cannot be written (%s): %s\n", tmp, strerror(errno));
 		return;
 	}
-	fprintf(f, "#games\t%016llx\n", (unsigned long long)games_stamp(root));
+	fprintf(f, "#games-v2\t%016llx\n", (unsigned long long)games_stamp(root));
 	fprintf(f, "#bios\t%s\t%s\n", dmg, cgb);
 	for (int i = 0; i < count; i++) {
 		const gbrom_t *r = &items[i];
-		fprintf(f, "%d\t%08X\t%d\t%s\t%s\t%s\n", r->color ? 1 : 0, r->crc, r->from_db ? 1 : 0, r->path, r->file,
+		fprintf(f, "%d\t%08X\t%d\t%s\t%s\t%s\n", r->gba ? 2 : r->color ? 1 : 0, r->crc, r->from_db ? 1 : 0, r->path, r->file,
 				r->name);
 	}
 	bool ok = fflush(f) == 0;
@@ -787,7 +792,7 @@ int gbdb_saved_list(gbrom_t **out) {
 		line[strcspn(line, "\r\n")] = '\0';
 		char *field[6];
 		int n = split_tabs(line, field, 6);
-		if (strcmp(field[0], "#games") == 0 && n >= 2) {
+		if (strcmp(field[0], "#games-v2") == 0 && n >= 2) {
 			stamp_ok = strtoull(field[1], NULL, 16) == (unsigned long long)games_stamp(root);
 			if (!stamp_ok) {
 				break;
@@ -809,6 +814,7 @@ int gbdb_saved_list(gbrom_t **out) {
 		}
 		gbrom_t r;
 		memset(&r, 0, sizeof(r));
+		r.gba = field[0][0] == '2';
 		r.color = field[0][0] == '1';
 		r.crc = (uint32_t)strtoul(field[1], NULL, 16);
 		r.from_db = field[2][0] == '1';
@@ -895,6 +901,8 @@ int gbdb_scan(gbrom_t **out, bool (*progress)(int done, int total, void *user), 
 
 	for (int i = 0; i < list.count; i++) {
 		gbrom_t *r = &list.items[i];
+		// GBA has no matching GB/GBC database: no full-ROM CRC pass.
+		if (r->gba) continue;
 
 		struct stat st;
 		if (stat(r->path, &st) != 0) {
@@ -931,7 +939,7 @@ int gbdb_scan(gbrom_t **out, bool (*progress)(int done, int total, void *user), 
 
 		for (int i = 0; i < list.count; i++) {
 			gbrom_t *r = &list.items[i];
-			if (r->from_db || !r->crc) {
+			if (r->gba || r->from_db || !r->crc) {
 				continue;
 			}
 			for (int w = 0; w < wanted_count; w++) {

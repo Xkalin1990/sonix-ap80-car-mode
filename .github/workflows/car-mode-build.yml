@@ -1,9 +1,9 @@
-name: AP80 Car Mode and LocalSend build
+name: AP80 Car Mode, LocalSend and GBA build
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, car-mode, localsend-receiver]
+    branches: [main, car-mode, localsend-receiver, gba-car-fixes]
 
 concurrency:
   group: car-mode-${{ github.ref }}
@@ -23,17 +23,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential git pkg-config libsdl2-dev libfreetype-dev libopusfile-dev libwavpack-dev libasound2-dev
       - uses: actions/setup-go@v5
-        if: github.ref == 'refs/heads/localsend-receiver'
+        if: github.ref == 'refs/heads/localsend-receiver' || github.ref == 'refs/heads/gba-car-fixes'
         with:
           go-version: '1.24.12'
           cache: false
       - name: Test LocalSend receiver
-        if: github.ref == 'refs/heads/localsend-receiver'
+        if: github.ref == 'refs/heads/localsend-receiver' || github.ref == 'refs/heads/gba-car-fixes'
         working-directory: ap80/localsend
         run: |
           go test -race -v ./...
           go build -trimpath -o sonix-localsend-host .
           python3 smoke.py ./sonix-localsend-host
+      - name: Build and test GBA worker (synthetic homebrew)
+        if: github.ref == 'refs/heads/gba-car-fixes'
+        run: |
+          ./ap80/gba/build.sh host
+          python3 ap80/gba/smoke.py ./ap80/gba/build-host/sonix-gba
       - name: Build and test
         working-directory: sonix-player
         run: |
@@ -42,6 +47,9 @@ jobs:
           bash tests/run.sh
           bash tests/car_mode_smoke.sh
           bash tests/localsend_smoke.sh
+          if [ "$GITHUB_REF_NAME" = gba-car-fixes ]; then
+            bash tests/gba_car_smoke.sh
+          fi
       - name: Check resource keys
         run: python3 scripts/check_languages.py
 
@@ -73,12 +81,12 @@ jobs:
           make check-abi
           readelf -h sonix_player | grep -E 'Machine:.*MIPS'
       - uses: actions/setup-go@v5
-        if: github.ref == 'refs/heads/localsend-receiver'
+        if: github.ref == 'refs/heads/localsend-receiver' || github.ref == 'refs/heads/gba-car-fixes'
         with:
           go-version: '1.24.12'
           cache: false
       - name: Build and emulate MIPS LocalSend receiver
-        if: github.ref == 'refs/heads/localsend-receiver'
+        if: github.ref == 'refs/heads/localsend-receiver' || github.ref == 'refs/heads/gba-car-fixes'
         working-directory: ap80/localsend
         run: |
           CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -trimpath -ldflags="-s -w" -o sonix-localsend .
@@ -88,14 +96,26 @@ jobs:
           cp "$(go env GOROOT)/PATENTS" GO-PATENTS
           sudo apt-get install -y qemu-user
           python3 smoke.py qemu-mipsel ./sonix-localsend
+      - name: Build and emulate MIPS GBA worker
+        if: github.ref == 'refs/heads/gba-car-fixes'
+        run: |
+          ./ap80/gba/build.sh target
+          readelf -h ap80/gba/build-target/sonix-gba | grep -E 'Machine:.*MIPS'
+          ! readelf -l ap80/gba/build-target/sonix-gba | grep INTERP
+          python3 ap80/gba/smoke.py -- qemu-mipsel -cpu 24Kf ./ap80/gba/build-target/sonix-gba
       - name: Package AP80 SD-card update only
         run: |
           ./ap80/make_sdcard.sh
           mv ap80/sonix-ap80-sdcard.zip ap80/sonix-ap80-car-mode-sdcard.zip
           cd ap80
           unzip -t sonix-ap80-car-mode-sdcard.zip
-          if [ "$GITHUB_REF_NAME" = "localsend-receiver" ]; then
+          if [ "$GITHUB_REF_NAME" = "localsend-receiver" ] || [ "$GITHUB_REF_NAME" = "gba-car-fixes" ]; then
             unzip -l sonix-ap80-car-mode-sdcard.zip | grep -E 'sonix/sonix-localsend$'
+          fi
+          if [ "$GITHUB_REF_NAME" = "gba-car-fixes" ]; then
+            unzip -l sonix-ap80-car-mode-sdcard.zip | grep -E 'sonix/sonix-gba$'
+            unzip -l sonix-ap80-car-mode-sdcard.zip | grep -E 'sonix/gpsp-source.tar.gz$'
+            unzip -l sonix-ap80-car-mode-sdcard.zip | grep -E 'sonix/gpsp-frontend-source.tar.gz$'
           fi
           sha256sum sonix-ap80-car-mode-sdcard.zip > sonix-ap80-car-mode-sdcard.zip.sha256
       - name: Upload tested build artifact (not a firmware flash)
@@ -109,7 +129,7 @@ jobs:
 
   release:
     needs: device-package
-    if: github.repository == 'Xkalin1990/sonix-ap80-car-mode' && github.ref == 'refs/heads/localsend-receiver'
+    if: github.repository == 'Xkalin1990/sonix-ap80-car-mode' && github.ref == 'refs/heads/gba-car-fixes'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -133,5 +153,5 @@ jobs:
           fi
           gh release create "$tag" \
             sonix-ap80-car-mode-sdcard.zip sonix-ap80-car-mode-sdcard.zip.sha256 \
-            --target "$GITHUB_SHA" --prerelease --title "AP80 Pro Max Car Mode + LocalSend ${CAR_VERSION}" \
-            --notes "Experimental receive-only LocalSend SD-card update. Supports configurable folder and per-transfer acceptance, optional PIN, HTTPS. Simulator, native MIPS cross-build, protocol tests and emulated receiver smoke test passed. Physical AP80 Pro Max validation is still required. Requires working Sonix boot menu. Back up the sonix directory and sonix.sh before replacing. No UPT or bootloader flashing. Current Car Mode release untouched."
+            --target "$GITHUB_SHA" --prerelease --title "AP80 Pro Max experimental GBA + Car Mode + LocalSend ${CAR_VERSION}" \
+            --notes "Experimental SD-card update: gpSP GBA, Car Mode transport/layout/mode selector and LocalSend batch recovery. Native simulator, MIPS target build, generated ROM tests and receiver protocol smoke passed. Actual AP80 performance, Bluetooth and Wi-Fi/card behavior remain unverified. Back up sonix directory, sonix.sh and Games/Saves; merge supplied files into SD card, do not format or flash. Existing releases untouched. No games or proprietary BIOS included."

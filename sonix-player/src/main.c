@@ -2239,6 +2239,8 @@ static void test_screen_cb(lv_timer_t *t) {
   return;
  }
  if (which && strcmp(which, "car_smoke") == 0) {
+		extern void audio_test_replacement_guard(void);
+		audio_test_replacement_guard();
 		extern void quickpanel_test_car_toggle(void);
 		quickpanel_test_car_toggle();
 		player_sheet_open(false);
@@ -2248,6 +2250,15 @@ static void test_screen_cb(lv_timer_t *t) {
 		if (!player_sheet_is_open() || power_test_car_hold()) abort();
 		player_sheet_close(false);
 		fprintf(stderr, "CARTEST: origin player restored; screen hold released OK\n");
+		return;
+	}
+	if (which && strcmp(which, "gba_smoke") == 0) {
+		extern void gearboypage_test_gba(void);
+		gearboypage_test_gba();
+		return;
+	}
+	if (which && strcmp(which, "car_transport") == 0) {
+		carplayer_test_transport(getenv("SONIX_TEST_A"),getenv("SONIX_TEST_B"),getenv("SONIX_TEST_C"));
 		return;
 	}
 	if (which && strcmp(which, "car") == 0) {

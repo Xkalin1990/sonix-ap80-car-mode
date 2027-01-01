@@ -25,6 +25,17 @@ if [ -f "$here/localsend/sonix-localsend" ]; then
     cp "$here/localsend/GO-LICENSE" "$out/sonix/GO-LICENSE"
     cp "$here/localsend/GO-PATENTS" "$out/sonix/GO-PATENTS"
 fi
+# Experimental standalone gpSP worker (not linked against Sonix). Include
+# its exact corresponding source and the frontend/protocol/build recipe.
+if [ -f "$here/gba/build-target/sonix-gba" ]; then
+    cp "$here/gba/build-target/sonix-gba" "$out/sonix/sonix-gba"
+    for f in GPSP-LICENSE.txt GPSP-BIOS-README.md GPSP-SOURCE.txt gpsp-source.tar.gz; do
+        cp "$here/gba/build-target/$f" "$out/sonix/$f"
+    done
+    tar -C "$repo" -czf "$out/sonix/gpsp-frontend-source.tar.gz" \
+        ap80/gba/gba_worker.c ap80/gba/build.sh ap80/gba/smoke.py \
+        sonix-player/src/system/gearboy/gba_protocol.h
+fi
 # Sonix's own resources (fonts, language, gui, components) ...
 cp -r "$repo/sonix-packer/assets/R3PII/usr/resource/sonix/." "$out/sonix/resource/"
 # ... then the AP80 extras on top (system-info.json, custom fonts, icon packs, skins)

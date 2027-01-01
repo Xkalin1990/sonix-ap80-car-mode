@@ -32,6 +32,7 @@ typedef struct {
 	char file[GBROM_NAME_MAX]; // the filename, for the second line
 	uint32_t crc;
 	bool from_db; // true when the name came from the database
+	bool gba;     // .gba, never sent to Gearboy
 	bool color;   // .gbc, a colour cartridge header, or a folder called GBC
 } gbrom_t;
 
@@ -46,7 +47,7 @@ void gbdb_set_root(const char *sd_root);
 // with SONIX_GBDB_DIR.
 #define GBDB_DIR SONIX_RESOURCE_DIR "/components"
 
-// Walks the whole card for .gb, .gbc and .zip ROMs (and the boot ROMs), computes the missing CRCs, resolves the names
+// Walks the whole card for .gb, .gbc, .gba and GB/GBC .zip ROMs (and the boot ROMs), computes the missing CRCs, resolves the names
 // and returns the list sorted by name. `*out` must be freed with free().
 //
 // Not from the UI thread: the first time round this reads every ROM end to
