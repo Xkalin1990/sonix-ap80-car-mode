@@ -25,10 +25,19 @@ elif [ "$mode" = host ]; then
 else echo "Usage: $0 host|target" >&2; exit 2
 fi
 # gpSP supports incremental disk paging for large raw cartridges. Limit its
-# allocated ROM pages to 6 MiB and translation caches to 2.375 MiB; AP80 has 64 MB.
+# allocated ROM pages to 4 MiB and translation caches to 2.375 MiB; AP80 has 64 MB.
 cd "$work/gpsp"
-CFLAGS="-DROM_BUFFER_SIZE=6 -DSMALL_TRANSLATION_CACHE" make -j"${JOBS:-2}" platform="$platform" \
+coreflags="-DROM_BUFFER_SIZE=4 -DSMALL_TRANSLATION_CACHE"
+# make does not track a CFLAGS-only change. Never silently link a 6MiB
+# cache from an earlier build under the new 14MiB memory-admission gate.
+stamp="$work/core-build-flags"
+expected="$(printf '%s\n' "$rev" "$platform" "$cc" "$ar" "$coreflags" "MMAP_JIT_CACHE=1")"
+if [[ ! -f "$stamp" ]] || [[ "$(cat "$stamp")" != "$expected" ]]; then
+  CFLAGS="$coreflags" make clean platform="$platform" CC="$cc" AR="$ar" STATIC_LINKING=1 TARGET=libgpsp.a MMAP_JIT_CACHE=1
+fi
+CFLAGS="$coreflags" make -j"${JOBS:-2}" platform="$platform" \
   CC="$cc" AR="$ar" STATIC_LINKING=1 TARGET=libgpsp.a MMAP_JIT_CACHE=1
+printf '%s\n' "$expected" > "$stamp"
 "$cc" -O2 -Wall -Wextra -Werror "${extra[@]}" -Ilibretro/libretro-common/include \
   "$here/gba_worker.c" libgpsp.a -lm -lpthread -o "$work/sonix-gba"
 cp COPYING "$work/GPSP-LICENSE.txt"

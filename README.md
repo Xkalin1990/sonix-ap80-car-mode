@@ -135,10 +135,14 @@ its previous tag, original Car Mode release and stock HiBy/Rockbox untouched.
   replacement is part of upstream gpSP; there is no proprietary Nintendo BIOS
   or game in the package. A compatible legal BIOS you provide can optionally
   be named `Games/BIOS/gba_bios.bin`. Some titles need it.
-- **Memory:** gpSP uses a maximum 6 MiB ROM paging cache and a small MIPS
-  translation cache. GBA refuses to start below 16 MiB available; stop
+- **Memory:** gpSP uses a maximum 4 MiB ROM paging cache and a small MIPS
+  translation cache. GBA refuses to start below 14 MiB available (same reserve as the earlier 6 MiB cache); stop
   LocalSend and other sources before launching. Cold starts, demanding games,
   card speed and real audio timing must be validated on the actual AP80 Pro Max.
+- **GBA launch correction (gba.2):** The AP80 SD-card mount path is resolved
+  using Sonix's existing inode-verified helper locator. Stop music and wait for
+  the decoder/PCM to release resources, trim unused heap, then check the
+  reduced ROM-cache budget. Launch diagnostics are written to Sonix's log.
 - **Car Mode:** The artist row now lays out at entry using fixed geometry
   rather than stale LVGL coordinates. Outgoing decoder completion/error no
   longer overwrites a newer track request; Next wakes the PCM wait. A dedicated

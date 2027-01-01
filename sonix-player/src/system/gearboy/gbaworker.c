@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "gbaworker.h"
 #include "src/system/net/localsend_proc.h"
+#include "src/system/device/sonixpkg.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -29,12 +30,22 @@ static bool memory_ok(void) {
         fprintf(stderr,"gba: stop LocalSend before playing (shared memory budget)\n");
         return false;
     }
-    FILE *f=fopen("/proc/meminfo","r");if(!f)return false;
-    unsigned long kb=0;char line[160];
-    while(fgets(line,sizeof(line),f))if(sscanf(line,"MemAvailable: %lu kB",&kb)==1)break;
+    FILE *f=fopen("/proc/meminfo","r");
+    if(!f){fprintf(stderr,"gba: read meminfo: %s\n",strerror(errno));return false;}
+    unsigned long kb=0,free_kb=0;bool available=false;char line[160];
+    while(fgets(line,sizeof(line),f)){
+        if(sscanf(line,"MemAvailable: %lu kB",&kb)==1){available=true;break;}
+        (void)sscanf(line,"MemFree: %lu kB",&free_kb);
+    }
     fclose(f);
-    if(kb<16*1024)fprintf(stderr,"gba: need 16 MiB available; only %lu KiB\n",kb);
-    return kb>=16*1024;
+    // Older embedded kernels lack MemAvailable. As with LocalSend, use the
+    // conservative MemFree value instead of treating a missing field as 0.
+    if(!available)kb=free_kb;
+    // The 4 MiB paging cache is 2 MiB smaller than gba.1; preserve
+    // its original 10 MiB reserve for executable, JIT, audio and the OS.
+    fprintf(stderr,"gba: memory %s %lu KiB (need 14336)\n",
+            available?"available":"free (legacy kernel)",kb);
+    return kb>=14*1024;
 #endif
 }
 static bool receive(gba_worker *w,int ms) {
@@ -81,9 +92,15 @@ static bool ensure_saves(const char *saves) {
     struct stat st;return stat(p,&st)==0&&S_ISDIR(st.st_mode);
 }
 gba_worker *gba_worker_start(const char *rom,const char *saves) {
-    if(!gba_is_rom(rom)||!memory_ok()||!ensure_saves(saves))return NULL;
+    if(!gba_is_rom(rom)){fprintf(stderr,"gba: raw .gba file required\n");return NULL;}
+    if(!memory_ok())return NULL;
+    if(!ensure_saves(saves)){fprintf(stderr,"gba: cannot create/open save directory: %s\n",strerror(errno));return NULL;}
     struct stat st;
-    if(stat(rom,&st)||!S_ISREG(st.st_mode)||st.st_size<192||st.st_size>32*1024*1024)return NULL;
+    if(stat(rom,&st)!=0){fprintf(stderr,"gba: cannot stat ROM: %s\n",strerror(errno));return NULL;}
+    if(!S_ISREG(st.st_mode)||st.st_size<192||st.st_size>32*1024*1024){
+        fprintf(stderr,"gba: invalid ROM type or size (%lld bytes)\n",(long long)st.st_size);return NULL;
+    }
+    fprintf(stderr,"gba: raw ROM size %lld bytes\n",(long long)st.st_size);
     char program[1024],ram[1024],state[1024],bios[600];
 #ifdef HOST_BUILD
     const char *override=getenv("SONIX_GBA_WORKER");
@@ -92,23 +109,31 @@ gba_worker *gba_worker_start(const char *rom,const char *saves) {
     }else
 #endif
     {
-        ssize_t n=readlink("/proc/self/exe",program,sizeof(program)-1);
-        if(n<=0||n>=(ssize_t)sizeof(program)-1)return NULL;
-        program[n]=0;char *slash=strrchr(program,'/');if(!slash)return NULL;
+        // AP80's VFAT mount reports "/sonix/sonix_player" from procfs
+        // rather than the actual card pathname. Reuse the inode-verified
+        // resolver already used by the installed LocalSend helper/updater.
+        if(!sonixpkg_exe_path(program,sizeof(program))){
+            fprintf(stderr,"gba: cannot resolve installed player path\n");return NULL;
+        }
+        char *slash=strrchr(program,'/');if(!slash)return NULL;
         size_t offset=(size_t)(slash-program)+1;
         if(offset+sizeof("sonix-gba")>sizeof(program))return NULL;
         strcpy(program+offset,"sonix-gba");
     }
-    if(access(program,X_OK)!=0 || !path_for(ram,sizeof(ram),rom,saves,"sav") ||
+    if(access(program,X_OK)!=0){
+        fprintf(stderr,"gba: helper not executable at %s: %s\n",program,strerror(errno));return NULL;
+    }
+    if(!path_for(ram,sizeof(ram),rom,saves,"sav") ||
        !path_for(state,sizeof(state),rom,saves,"state1"))return NULL;
+    fprintf(stderr,"gba: starting installed helper %s\n",program);
     if(snprintf(bios,sizeof(bios),"%s/../BIOS",saves)>=(int)sizeof(bios))return NULL;
-    int sock[2];if(socketpair(AF_UNIX,SOCK_SEQPACKET,0,sock))return NULL;
+    int sock[2];if(socketpair(AF_UNIX,SOCK_SEQPACKET,0,sock)){fprintf(stderr,"gba: socketpair: %s\n",strerror(errno));return NULL;}
     char temp[]="/tmp/sonix-gba-XXXXXX";
-    int fd=mkstemp(temp);if(fd<0){close(sock[0]);close(sock[1]);return NULL;}
+    int fd=mkstemp(temp);if(fd<0){fprintf(stderr,"gba: temporary shared file: %s\n",strerror(errno));close(sock[0]);close(sock[1]);return NULL;}
     unlink(temp);
-    if(ftruncate(fd,sizeof(gba_buffer))!=0){close(fd);close(sock[0]);close(sock[1]);return NULL;}
+    if(ftruncate(fd,sizeof(gba_buffer))!=0){fprintf(stderr,"gba: ftruncate: %s\n",strerror(errno));close(fd);close(sock[0]);close(sock[1]);return NULL;}
     gba_buffer *shared=mmap(NULL,sizeof(*shared),PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
-    if(shared==MAP_FAILED){close(fd);close(sock[0]);close(sock[1]);return NULL;}
+    if(shared==MAP_FAILED){fprintf(stderr,"gba: mmap: %s\n",strerror(errno));close(fd);close(sock[0]);close(sock[1]);return NULL;}
     gba_worker *w=calloc(1,sizeof(*w));
     if(!w){munmap(shared,sizeof(*shared));close(fd);close(sock[0]);close(sock[1]);return NULL;}
     // Prepare argument strings before fork; child does only async-safe calls
@@ -121,10 +146,17 @@ gba_worker *gba_worker_start(const char *rom,const char *saves) {
         // The player may still be closing its PCM; don't let the helper keep
         // any ordinary Sonix descriptors alive across exec.
         for(int i=3;i<1024;++i)if(i!=sock[1]&&i!=fd)close(i);
-        execl(program,program,sock_arg,fd_arg,rom,ram,state,bios,(char *)NULL);_exit(127);}
+        execl(program,program,sock_arg,fd_arg,rom,ram,state,bios,(char *)NULL);
+        // Async-signal-safe diagnostic: never call stdio/malloc after fork.
+        static const char msg[]="gba: exec of installed helper failed\n";
+        (void)write(STDERR_FILENO,msg,sizeof(msg)-1);_exit(127);}
     close(sock[1]);close(fd);
     w->sock=sock[0];w->buf=shared;w->pid=pid;w->healthy=pid>0;
-    if(!w->healthy||!receive(w,5000)){gba_worker_stop(w);return NULL;}
+    if(!w->healthy||!receive(w,5000)){
+        fprintf(stderr,"gba: helper launch/handshake failed%s\n",w->healthy?" (ROM or save rejected)":" (exec, crash or timeout)");
+        gba_worker_stop(w);return NULL;
+    }
+    fprintf(stderr,"gba: helper started successfully\n");
     return w;
 }
 bool gba_worker_frame(gba_worker *w,uint16_t keys,bool frameskip,uint16_t *pixels,int16_t *audio,int *frames,bool *new_video) {
@@ -148,7 +180,11 @@ void gba_worker_stop(gba_worker *w) {
             usleep(10000);
             do{rc=waitpid(w->pid,&status,WNOHANG);}while(rc<0&&errno==EINTR);
         }
-        if(rc==0){kill(w->pid,SIGKILL);while(waitpid(w->pid,&status,0)<0&&errno==EINTR){}}
+        if(rc==0){kill(w->pid,SIGKILL);do{rc=waitpid(w->pid,&status,0);}while(rc<0&&errno==EINTR);}
+        if(rc==w->pid){
+            if(WIFSIGNALED(status))fprintf(stderr,"gba: helper killed by signal %d\n",WTERMSIG(status));
+            else if(WIFEXITED(status)&&WEXITSTATUS(status))fprintf(stderr,"gba: helper exited %d\n",WEXITSTATUS(status));
+        }
     }
     munmap(w->buf,sizeof(*w->buf));free(w);
 }

@@ -26,6 +26,8 @@ def make_rom(path):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--make-rom",type=pathlib.Path)
+    parser.add_argument("--rom-mib",type=int,choices=(1,4,16,32),help="pad own synthetic raw ROM to exercise the paging cache")
+    parser.add_argument("--report-memory",action="store_true",help="report native worker memory after start and before exit")
     parser.add_argument("worker",nargs="*")
     a=parser.parse_args()
     if a.make_rom:
@@ -33,6 +35,19 @@ def main():
     assert a.worker
     with tempfile.TemporaryDirectory() as d:
         d=pathlib.Path(d);rom=d/"test.gba";make_rom(rom)
+        if a.rom_mib:
+            with rom.open("r+b") as f:
+                length=a.rom_mib*1024*1024
+                f.truncate(length)
+                # A boot stub must fetch a sentinel at the last word of the
+                # cartridge, beyond the paging cache on 16/32 MiB fixtures.
+                # Freeze instead of displaying the test pattern if it differs.
+                f.seek(0);f.write(struct.pack("<I",0xEA0000FE)) # b 0x400
+                f.seek(0x400)
+                stub=[0xE59F0010,0xE5901000,0xE59F200C,0xE1510002,
+                      0x1AFFFFFE,0xEAFFFF29,0x08000000+length-4,0x12345678]
+                f.write(struct.pack("<8I",*stub))
+                f.seek(length-4);f.write(struct.pack("<I",0x12345678))
         sav=d/"test.sav";state=d/"test.state1"
         parent,child=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
         parent.settimeout(10)
@@ -45,6 +60,10 @@ def main():
             child.close()
             def ack():
                 assert struct.unpack("=II",parent.recv(8))==(1,1)
+            def memory(stage):
+                if a.report_memory:
+                    lines=pathlib.Path(f"/proc/{p.pid}/status").read_text().splitlines()
+                    print(stage, " ".join(x.strip() for x in lines if x.startswith(("VmRSS:","VmHWM:","VmData:"))),flush=True)
             def request(op,keys=0,skip=0):
                 parent.sendall(struct.pack("=IIII",1,op,keys,skip));ack()
             def sample(keys=0,skip=0):
@@ -54,6 +73,7 @@ def main():
                 return audio,valid,struct.unpack_from("=H",buf,8)[0]
             try:
                 ack()
+                memory("after startup")
                 for _ in range(6):red=sample()
                 for _ in range(6):green=sample(0x100)
                 for _ in range(6):blue=sample(0x200)
@@ -67,6 +87,7 @@ def main():
                 request(3)
                 seen=[sample(0,1)[1] for _ in range(8)]
                 assert 0 in seen and 1 in seen, seen
+                memory("after frames and save-state")
                 request(4);assert p.wait(timeout=5)==0
                 assert sav.stat().st_size==128*1024
                 print("GBA protocol, generated ROM, RGB565 L/R, PCM, state, frameskip and exit PASS")

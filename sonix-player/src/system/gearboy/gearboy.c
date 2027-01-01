@@ -35,6 +35,9 @@ void gearboy_refresh_video_settings(void) {}
 #else
 
 #include <errno.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -590,7 +593,21 @@ static int gba_resample(const int16_t *src,int frames,int16_t *dst,int *phase,in
 }
 
 static void *gba_emu_worker(void) {
-	char saves[GBROM_PATH_MAX+32];
+    // audio_stop() sets intent immediately; the decoder may still own files
+    // and memory. Wait here off the UI thread, bounded, before admitting the
+    // GBA process. PCM quiescence also releases a retained gapless handle.
+    for(int waited=0;audio_playback_context_active() && waited<1500 && !stop_flag;waited+=20)
+        usleep(20000);
+    if(stop_flag){running_flag=false;return NULL;}
+    if(audio_playback_context_active() || !audio_suspend_quiesce(1000)){
+        fprintf(stderr,"gba: audio did not release resources before launch\n");
+        failed_flag=true;running_flag=false;return NULL;
+    }
+    if(stop_flag){running_flag=false;return NULL;}
+#ifdef __GLIBC__
+    malloc_trim(0); // reclaim free chunks only; no live buffers/caches deleted
+#endif
+    char saves[GBROM_PATH_MAX+32];
 	snprintf(saves,sizeof(saves),"%s",gbdb_saves_dir());
 	gba_worker *core=gba_worker_start(rom_path,saves);
 	if(!core){fprintf(stderr,"gba: cannot start (ROM, memory, save folder or executable)\n");failed_flag=true;running_flag=false;return NULL;}

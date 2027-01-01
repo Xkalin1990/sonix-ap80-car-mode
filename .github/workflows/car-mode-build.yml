@@ -39,6 +39,9 @@ jobs:
         run: |
           ./ap80/gba/build.sh host
           python3 ap80/gba/smoke.py ./ap80/gba/build-host/sonix-gba
+          python3 ap80/gba/smoke.py --rom-mib 16 --report-memory ./ap80/gba/build-host/sonix-gba
+          python3 ap80/gba/smoke.py --rom-mib 32 ./ap80/gba/build-host/sonix-gba
+          bash sonix-player/tests/gba_device_launch_smoke.sh
       - name: Build and test
         working-directory: sonix-player
         run: |
@@ -103,6 +106,8 @@ jobs:
           readelf -h ap80/gba/build-target/sonix-gba | grep -E 'Machine:.*MIPS'
           ! readelf -l ap80/gba/build-target/sonix-gba | grep INTERP
           python3 ap80/gba/smoke.py -- qemu-mipsel -cpu 24Kf ./ap80/gba/build-target/sonix-gba
+          python3 ap80/gba/smoke.py --rom-mib 16 -- qemu-mipsel -cpu 24Kf ./ap80/gba/build-target/sonix-gba
+          python3 ap80/gba/smoke.py --rom-mib 32 -- qemu-mipsel -cpu 24Kf ./ap80/gba/build-target/sonix-gba
       - name: Package AP80 SD-card update only
         run: |
           ./ap80/make_sdcard.sh
@@ -154,4 +159,4 @@ jobs:
           gh release create "$tag" \
             sonix-ap80-car-mode-sdcard.zip sonix-ap80-car-mode-sdcard.zip.sha256 \
             --target "$GITHUB_SHA" --prerelease --title "AP80 Pro Max experimental GBA + Car Mode + LocalSend ${CAR_VERSION}" \
-            --notes "Experimental SD-card update: gpSP GBA, Car Mode transport/layout/mode selector and LocalSend batch recovery. Native simulator, MIPS target build, generated ROM tests and receiver protocol smoke passed. Actual AP80 performance, Bluetooth and Wi-Fi/card behavior remain unverified. Back up sonix directory, sonix.sh and Games/Saves; merge supplied files into SD card, do not format or flash. Existing releases untouched. No games or proprietary BIOS included."
+            --notes "Experimental SD-card update: AP80 GBA mounted-path and memory-budget correction, gpSP GBA, Car Mode transport/layout/mode selector and LocalSend batch recovery. Native simulator, MIPS target build, generated ROM tests and receiver protocol smoke passed. Actual AP80 performance, Bluetooth and Wi-Fi/card behavior remain unverified. Back up sonix directory, sonix.sh and Games/Saves; merge supplied files into SD card, do not format or flash. Existing releases untouched. No games or proprietary BIOS included."

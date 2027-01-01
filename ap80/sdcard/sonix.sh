@@ -11,7 +11,7 @@ ulimit -s 1024 #
 export MALLOC_ARENA_MAX=1 #
 # Sonix's own log, written on every start (overwritten each time).  #
 export SONIX_LOG=$SD/sonix/sonix_player.log #
-chmod +x $SD/sonix/sonix_player 2>/dev/null #
+chmod +x $SD/sonix/sonix_player $SD/sonix/sonix-gba 2>/dev/null #
 cd /tmp #
 $SD/sonix/sonix_player >> $LOG 2>&1 #
 echo "sonix exited with code $?" >> $LOG #

@@ -163,9 +163,13 @@ int main(int argc,char **argv) {
     retro_init();
     struct retro_game_info game={.path=argv[3]};
     bool loaded=retro_load_game(&game);
-    if(!loaded){reply(sock,false);retro_deinit();return 4;}
+    if(!loaded){fprintf(stderr,"gba: gpSP rejected ROM\n");reply(sock,false);retro_deinit();return 4;}
     struct retro_system_av_info av={0};retro_get_system_av_info(&av);
-    if(av.timing.sample_rate!=GBA_AUDIO_RATE || !load_ram(argv[4])) {
+    if(av.timing.sample_rate!=GBA_AUDIO_RATE) {
+        fprintf(stderr,"gba: unsupported gpSP audio rate %.0f\n",av.timing.sample_rate);
+        reply(sock,false);retro_unload_game();retro_deinit();return 5;
+    }
+    if(!load_ram(argv[4])) {
         fprintf(stderr,"gba: cannot load existing SRAM safely; preserving it and refusing launch\n");
         reply(sock,false);retro_unload_game();retro_deinit();return 5;
     }
